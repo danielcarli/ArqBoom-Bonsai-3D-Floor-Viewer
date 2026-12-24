@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Writes a small made-up building to test the add-on. Usage: make_sample.py OUT.ifc [IFC4|IFC2X3] [storeys] [mm|m]"""
+"""Writes a small made-up building to test the add-on. Usage: make_sample.py OUT.ifc [IFC4|IFC2X3] [storeys] [mm|m] [rooms|norooms]"""
 import sys
 
 import numpy as np
 import ifcopenshell.api as api
 
-out, schema, count, unit = (sys.argv[1:] + ["IFC4", "3", "mm"][len(sys.argv) - 2:])[:4]
+out, schema, count, unit, rooms = (sys.argv[1:] + ["IFC4", "3", "mm", "rooms"][len(sys.argv) - 2:])[:5]
 count = int(count)
 H = 3.0
 f = api.run("project.create_file", version=schema)
@@ -57,6 +57,18 @@ for i in range(count + 1):
     box("IfcWall", "Partition", s, (5.7, 0.1, 2.8), (3.2 + i % 3, 0.15, z), turn=True)
     box("IfcFurnishingElement", "Table", s, (1.6, 0.9, 0.75), (5.6, 2.4, z))
     box("IfcCovering", "Ceiling", s, (7.7, 5.7, 0.02), (0.15, 0.15, z + 2.6), "CEILING")
+    if rooms == "rooms":
+        x = 3.2 + i % 3
+        for number, name, start, end in ((1, "Bedroom", 0.15, x - 0.1), (2, "Living room", x, 7.85)):
+            space = api.run("root.create_entity", f, ifc_class="IfcSpace", name=f"{i}0{number}")
+            space.LongName = name
+            rep = api.run("geometry.add_wall_representation", f, context=body, length=end - start, thickness=5.7, height=2.6)
+            api.run("geometry.assign_representation", f, product=space, representation=rep)
+            api.run("aggregate.assign_object", f, products=[space], relating_object=s)
+            m = np.eye(4)
+            m[:3, 3] = (start, 0.15, z)
+            api.run("geometry.edit_object_placement", f, product=space, matrix=m, is_si=True)
+        box("IfcFurnishingElement", "Bed", s, (1.4, 1.9, 0.5), (0.6, 3.4, z))
     if i == 0:
         box("IfcColumn", "Tall column", s, (0.3, 0.3, H * count), (1, 1, z))
 f.write(out)

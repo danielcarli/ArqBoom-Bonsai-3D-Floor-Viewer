@@ -40,6 +40,10 @@ def create():
         bpy.ops.arqboom.create_floor_views("INVOKE_DEFAULT")
 
 
+def viewport():
+    return max((a for a in window().screen.areas if a.type == "VIEW_3D"), key=lambda a: a.width * a.height)
+
+
 def views():
     return [w for w in bpy.data.workspaces if w.get(KEY)]
 
@@ -55,6 +59,15 @@ def script():
     storeys = {s.GlobalId: s for s in ifc.by_type("IfcBuildingStorey")}
     expected = min(len(storeys), 16) + 1
     before = len(ifc.by_type("IfcRoot"))
+    # the tabs are copied from the BIM tab: divide its 3D viewport to check that each tab gets a single one
+    window().workspace = bpy.data.workspaces["BIM"]
+    yield 0.6
+    with bpy.context.temp_override(window=window(), screen=window().screen, area=viewport()):
+        bpy.ops.screen.area_split(direction="VERTICAL", factor=0.5)
+    yield 0.6
+    with bpy.context.temp_override(window=window(), screen=window().screen, area=viewport()):
+        bpy.ops.screen.area_split(direction="HORIZONTAL", factor=0.5)
+    yield 0.6
     create()
     for _ in range(200):
         if len(views()) == expected and window().workspace.get(KEY) == "WHOLE":
@@ -68,6 +81,8 @@ def script():
         yield 0.6
         area = max((a for a in window().screen.areas if a.type == "VIEW_3D"), key=lambda a: a.width * a.height)
         space = area.spaces.active
+        count = sum(a.type == "VIEW_3D" for a in window().screen.areas)
+        check(count == 1, f"{w.name}: {count} 3D viewport")
         shown = [e for o in bpy.data.objects if o.type == "MESH" and (e := tool.Ifc.get_entity(o)) and o.visible_in_viewport_get(space)]
         if w[KEY] != "WHOLE":
             wrong = {e.Name for e in shown if util.get_container(e) != storeys[w[KEY]]}
@@ -78,6 +93,45 @@ def script():
             check(sum(e.is_a("IfcWall") for e in shown) == walls, f"{w.name}: all its {walls} walls")
         if i < 6:
             shot(str(i))
+    # rooms, starting from the whole project tab
+    window().workspace = next(w for w in views() if w[KEY] == "WHOLE")
+    yield 0.6
+    open_storeys = {w[KEY] for w in views()}
+    rooms = [r for r in ifc.by_type("IfcSpace") if util.get_aggregate(r).GlobalId in open_storeys][:16]
+    for i, room in enumerate(rooms):
+        storey = util.get_aggregate(room)
+        with bpy.context.temp_override(window=window()):
+            bpy.ops.arqboom.show_room("EXEC_DEFAULT", room=room.GlobalId)
+        for _ in range(60):                       # up to 15 s
+            yield 0.25
+            if window().workspace.get("arqboom_room") == room.GlobalId:
+                break
+        yield 0.5
+        label = f"{storey.Name} / {room.LongName or room.Name}"
+        check(window().workspace.get(KEY) == storey.GlobalId and window().workspace.get("arqboom_room") == room.GlobalId, f"{label}: opens in the tab of its storey")
+        space = viewport().spaces.active
+        shown = [e for o in bpy.data.objects if o.type == "MESH" and (e := tool.Ifc.get_entity(o)) and o.visible_in_viewport_get(space)]
+        names = sorted(e.Name or "" for e in shown)
+        print("ROOM", label, len(names), names, flush=True)
+        check(bool(shown) and {util.get_container(e) for e in shown} == {storey}, f"{label}: {len(shown)} pieces of its storey")
+        if room.LongName == "Bedroom":
+            check(names == ["Bed", "North wall", "Partition", "Slab", "South wall", "West wall"], f"{label}: the right pieces")
+        elif room.LongName == "Living room":
+            check(names == ["East wall", "North wall", "Partition", "Slab", "South wall", "Table"], f"{label}: the right pieces")
+        shot(f"room{i}")
+    if rooms:
+        inside = len(shown)
+        with bpy.context.temp_override(window=window()):
+            bpy.ops.arqboom.show_floor()
+        yield 0.6
+        whole = sum(o.type == "MESH" and o.visible_in_viewport_get(viewport().spaces.active) for o in bpy.data.objects)
+        for w in views():                         # the next checks need the whole floors
+            window().workspace = w
+            yield 0.6
+            if w.get("arqboom_room"):
+                with bpy.context.temp_override(window=window()):
+                    bpy.ops.arqboom.show_floor()
+        check(whole > inside and not any(w.get("arqboom_room") for w in views()), f"back to floor: {inside} -> {whole} pieces")
     check(len(ifc.by_type("IfcRoot")) == before, "nothing added to the IFC by the views")
     # a piece created in any tab has to show up in the tab of its storey, and only there
     floors = [w for w in views() if w[KEY] != "WHOLE" and any(util.get_container(e) == storeys[w[KEY]] for e in ifc.by_type("IfcWall"))]

@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "arqboom_floor_viewer"
-version = "1.0.1"
+version = "1.1.0"
 name = "ArqBoom Bonsai 3D Floor Viewer"
-tagline = "One 3D tab per storey of the IFC project open in Bonsai"
+tagline = "A 3D tab per storey and a view of each room of the IFC project"
 maintainer = "ArqBoom"
 type = "add-on"
 tags = ["3D View", "User Interface"]
