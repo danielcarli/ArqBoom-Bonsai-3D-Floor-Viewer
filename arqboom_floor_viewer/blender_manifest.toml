@@ -1,0 +1,11 @@
+schema_version = "1.0.0"
+id = "arqboom_floor_viewer"
+version = "1.0.1"
+name = "ArqBoom Bonsai 3D Floor Viewer"
+tagline = "One 3D tab per storey of the IFC project open in Bonsai"
+maintainer = "ArqBoom"
+type = "add-on"
+tags = ["3D View", "User Interface"]
+blender_version_min = "5.1.0"
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2026 ArqBoom"]
