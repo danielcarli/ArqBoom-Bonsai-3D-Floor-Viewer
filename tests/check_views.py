@@ -40,6 +40,11 @@ def create():
         bpy.ops.arqboom.create_floor_views("INVOKE_DEFAULT")
 
 
+def busy():
+    """The add-on is still working."""
+    return next(m for n, m in sys.modules.items() if n.endswith("." + KEY)).busy()
+
+
 def viewport():
     return max((a for a in window().screen.areas if a.type == "VIEW_3D"), key=lambda a: a.width * a.height)
 
@@ -73,6 +78,8 @@ def script():
         if len(views()) == expected and window().workspace.get(KEY) == "WHOLE":
             break
         yield 0.3
+    while busy():
+        yield 0.25
     yield 1
     print("tabs", [w.name for w in bpy.data.workspaces])
     check(len(views()) == expected, f"{expected} tabs created, {len(views())} found")
@@ -104,7 +111,7 @@ def script():
             bpy.ops.arqboom.show_room("EXEC_DEFAULT", room=room.GlobalId)
         for _ in range(60):                       # up to 15 s
             yield 0.25
-            if window().workspace.get("arqboom_room") == room.GlobalId:
+            if not busy():
                 break
         yield 0.5
         label = f"{storey.Name} / {room.LongName or room.Name}"
@@ -166,7 +173,9 @@ def script():
         ok = bool(new) and all(o.visible_in_viewport_get(area.spaces.active) for o in new)
         check(ok, f"piece created in tab {start.name} shows in tab {target.name} ({len(new)})")
     create()
-    yield 4 + expected * 0.8
+    yield 1
+    while busy():
+        yield 0.25
     check(len(views()) == expected, "running it again does not duplicate tabs")
 
 

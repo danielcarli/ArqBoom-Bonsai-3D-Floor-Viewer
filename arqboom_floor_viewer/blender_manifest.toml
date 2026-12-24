@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "arqboom_floor_viewer"
-version = "1.1.0"
+version = "1.1.1"
 name = "ArqBoom Bonsai 3D Floor Viewer"
 tagline = "A 3D tab per storey and a view of each room of the IFC project"
 maintainer = "ArqBoom"

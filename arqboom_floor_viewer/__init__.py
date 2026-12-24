@@ -6,7 +6,7 @@ and a menu that isolates each room in the tab of its storey.
 Each tab uses Blender's local view. There is a single model, so an edit made in one tab shows in all of them.
 Nothing is written to the IFC file.
 """
-from math import ceil, radians
+from math import ceil, isfinite, radians
 
 import bpy
 from bpy.app.translations import pgettext_iface as iface_, pgettext_rpt as rpt_
@@ -27,7 +27,11 @@ STAIRS = ("IfcStair", "IfcStairFlight", "IfcRamp", "IfcRampFlight", "IfcRailing"
 # pieces that belong to a room just by touching it; the volume of a room often stops at the stairs
 ENCLOSING = ("IfcWall", "IfcSlab", "IfcWindow", "IfcDoor", "IfcCurtainWall", "IfcPlate", "IfcMember", "IfcColumn", "IfcBeam", *STAIRS)
 
+ROOM_LIMIT = 10_000               # m; a room larger than this is damaged data
+MAX_LISTED = 200                  # rooms of one storey in the menu
+
 known_objects = set()
+job = None                        # the Job in progress, if any
 pending = {}                      # new piece: storey tabs still to be told about it
 
 
@@ -38,6 +42,19 @@ def bonsai_tool():
     except ImportError:
         return None
     return tool if tool.Ifc.get() else None
+
+
+def storey_of(element):
+    """The IfcBuildingStorey above the element, or None. Copes with files in which places contain each other."""
+    import ifcopenshell.util.element as util
+
+    seen = set()
+    while element is not None and element.id() not in seen:
+        if element.is_a("IfcBuildingStorey"):
+            return element
+        seen.add(element.id())
+        element = util.get_parent(element)
+    return None
 
 
 class Storeys:
@@ -58,15 +75,27 @@ class Storeys:
         levels.sort(key=lambda level: level[0])
         self.heights = {storey.GlobalId: z for z, storey in levels}
         self.names = {storey.GlobalId: storey.Name or storey.LongName or iface_("Unnamed storey") for _, storey in levels}
+        # storey of the pieces placed directly in it or in one of its rooms, to avoid asking the IFC piece by piece
+        self.placed = {}
+        for rel in ifc.by_type("IfcRelContainedInSpatialStructure"):
+            storey = storey_of(rel.RelatingStructure)
+            if storey is not None:
+                self.placed.update((element.id(), storey.GlobalId) for element in rel.RelatedElements)
 
-    def of(self, obj):
-        """GlobalId of the storey that shows the object, or None when no storey view should show it."""
+    def of(self, obj, only=None):
+        """GlobalId of the storey that shows the object, or None when no storey view should show it.
+
+        With `only`, the answer matters for that storey alone, and pieces of the others are dismissed early.
+        """
         import ifcopenshell.util.element as util
 
         if obj.type != "MESH":
             return None
         element = self.tool.Ifc.get_entity(obj)
         if element is None or not element.is_a("IfcElement"):
+            return None
+        key = self.placed.get(element.id())
+        if only and key and key != only:
             return None
         if any(element.is_a(c) for c in ("IfcFeatureElement", "IfcRoof", "IfcGeographicElement")):
             return None
@@ -76,19 +105,19 @@ class Storeys:
         whole = util.get_aggregate(element)
         if whole is not None and whole.is_a("IfcRoof"):
             return None
-        container = util.get_container(element)
-        while container is not None and not container.is_a("IfcBuildingStorey"):
-            container = util.get_aggregate(container)
-        if container is None or container.GlobalId not in self.heights:
+        if key is None:                           # a part of another piece, a window in its opening...
+            container = storey_of(element)
+            key = container.GlobalId if container is not None else None
+        if key not in self.heights or (only and key != only):
             return None
         # a piece that goes on to the storey above (chimney, riser, tall column) would cover the view
-        base = self.heights[container.GlobalId]
+        base = self.heights[key]
         above = [z for z in self.heights.values() if z >= base + MIN_STOREY_HEIGHT]
         if above and not element.is_a("IfcWall"):
             top = max((obj.matrix_world @ Vector(corner)).z for corner in obj.bound_box)
             if top > above[0] + (CROSSING if len(above) > 1 else CROSSING_TOP):
                 return None
-        return container.GlobalId
+        return key
 
 
 class Room:
@@ -99,11 +128,16 @@ class Room:
         mesh.calc_loop_triangles()
         self.points = [matrix @ v.co for v in mesh.vertices]
         triangles = [tuple(t.vertices) for t in mesh.loop_triangles]
+        if not self.points or not all(isfinite(c) for p in self.points for c in p):
+            raise ValueError("room without a valid volume")
         self.low = Vector([min(p[i] for p in self.points) for i in range(3)])
         self.high = Vector([max(p[i] for p in self.points) for i in range(3)])
-        self.tree = BVHTree.FromPolygons(self.points, triangles)
+        corners = [[self.points[i] - self.low for i in t] for t in triangles]
+        volume = sum(a.dot(b.cross(c)) for a, b, c in corners) / 6
+        if abs(volume) < 0.001 or max(self.high - self.low) > ROOM_LIMIT:
+            raise ValueError("room without a valid volume")
         corners = [[self.points[i] for i in t] for t in triangles]
-        volume = sum(a.dot(b.cross(c)) for a, b, c in corners)
+        self.tree = BVHTree.FromPolygons(self.points, triangles)
         self.samples = self.sample(corners, 1 if volume >= 0 else -1)
 
     @staticmethod
@@ -117,12 +151,13 @@ class Room:
         spacing = max(0.2, (sum(f[4] for f in faces) / 1500) ** 0.5)
         samples = []
         for a, b, c, normal, _ in faces:
-            n = max(2, ceil(max((b - a).length, (c - a).length, (c - b).length) / spacing))
+            # the limit keeps needle-shaped faces from asking for millions of points
+            n = min(50, max(2, ceil(max((b - a).length, (c - a).length, (c - b).length) / spacing)))
             for i in range(n):
                 for j in range(n - i):
                     u, v = (i + 1 / 3) / n, (j + 1 / 3) / n
                     samples.append((a + (b - a) * u + (c - a) * v, normal))
-        return samples
+        return samples[::ceil(len(samples) / 4000)] if samples else samples
 
     def contains(self, point):
         nearest = self.tree.find_nearest(point)
@@ -142,7 +177,7 @@ class Room:
             return False
         finish = element.is_a("IfcCovering")
         if finish or any(element.is_a(c) for c in ENCLOSING):
-            reach, inverse = ROOM_FINISH if finish else ROOM_REACH, obj.matrix_world.inverted()
+            reach, inverse = ROOM_FINISH if finish else ROOM_REACH, obj.matrix_world.inverted_safe()
             turn = inverse.to_3x3()
             for point, normal in self.samples:
                 if obj.ray_cast(inverse @ (point - normal * 0.05), turn @ normal, distance=reach + 0.05)[0]:
@@ -162,13 +197,9 @@ def room_label(space):
 
 def rooms_by_storey(tool):
     """[(storey, [rooms])] from the lowest storey to the highest; storeys without rooms are left out."""
-    import ifcopenshell.util.element as util
-
     found = {}
     for space in tool.Ifc.get().by_type("IfcSpace"):
-        parent = util.get_aggregate(space) or util.get_container(space)
-        while parent is not None and not parent.is_a("IfcBuildingStorey"):
-            parent = util.get_aggregate(parent)
+        parent = storey_of(space)
         if parent is not None:
             found.setdefault(parent.GlobalId, (parent, []))[1].append(space)
     order = Storeys(tool).heights if found else {}
@@ -229,7 +260,11 @@ def build_view(window, storeys):
         if obj is None or obj.type != "MESH" or not obj.data.polygons:
             del workspace[ROOM]
             return False
-        room = Room(obj)
+        try:
+            room = Room(obj)
+        except ValueError:
+            del workspace[ROOM]
+            return False
     selected, active = [o for o in layer.objects if o.select_get()], layer.objects.active
     with bpy.context.temp_override(window=window, area=area, region=region, space_data=space):
         if bpy.context.mode != "OBJECT":
@@ -238,7 +273,7 @@ def build_view(window, storeys):
             bpy.ops.screen.region_quadview()
         if space.local_view:
             bpy.ops.view3d.localview(frame_selected=False)
-        targets = [o for o in layer.objects if o.visible_get() and (key == WHOLE or storeys.of(o) == key)]
+        targets = [o for o in layer.objects if o.visible_get() and (key == WHOLE or storeys.of(o, only=key) == key)]
         if room:
             targets = [o for o in targets if room.includes(o, tool.Ifc.get_entity(o))]
         for o in selected:
@@ -284,113 +319,161 @@ def join_viewports(window):
     return False
 
 
-class TabBuilder:
-    """Opens the tabs of the keys in self.queue one after the other, creating the missing ones, then calls finish().
+def popup(window, title, lines, icon):
+    def draw(menu, _context):
+        for text, line_icon in lines:
+            menu.layout.label(text=text, icon=line_icon, translate=False)
 
-    A change of tab only takes effect on the next redraw, hence one step per timer tick.
+    with bpy.context.temp_override(window=window):
+        bpy.context.window_manager.popup_menu(draw, title=title, icon=icon)
+
+
+def warn(window, text):
+    popup(window, "ArqBoom Bonsai 3D Floor Viewer", [(text, "NONE")], "ERROR")
+
+
+def busy():
+    return bpy.app.timers.is_registered(advance)
+
+
+def find_workspace(uid):
+    return next((w for w in bpy.data.workspaces if w.session_uid == uid), None)
+
+
+class Job:
+    """Opens the tabs of `keys` one after the other, creating the missing ones, then calls finish().
+
+    A change of tab only takes effect on the next redraw, hence one step per timer tick. Between two ticks the user
+    may close the window, delete a tab, open another project or turn the add-on off, so nothing that belongs to
+    Blender is kept from one tick to the next, only its identifiers.
     """
 
-    def start(self, context, keys):
-        self.queue = keys
+    def __init__(self, context, storeys, keys, ready, finish):
         own = [w for w in bpy.data.workspaces if w.get(KEY)]
         others = [w for w in (bpy.data.workspaces.get("BIM"), context.workspace, *bpy.data.workspaces) if w and w not in own]
-        self.base = next((w for w in others if view_area(w.screens)), None)
-        if self.base is None:
-            self.report({"ERROR"}, rpt_("No tab with a 3D viewport was found"))
-            return {"CANCELLED"}
-        self.window, self.step, self.waited = context.window, 0, 0
-        self.timer = context.window_manager.event_timer_add(0.15, window=context.window)
-        context.window_manager.modal_handler_add(self)
-        return {"RUNNING_MODAL"}
+        self.base = next((w.session_uid for w in others if view_area(w.screens)), None)
+        self.window, self.ifc = context.window.as_pointer(), storeys.tool.Ifc.get()
+        self.storeys, self.queue, self.ready, self.finish = storeys, list(keys), ready, finish
+        self.step = self.waited = 0
+        self.before = set()
 
-    def modal(self, context, event):
-        if event.type != "TIMER":
-            return {"RUNNING_MODAL"}
-        window = self.window
-        if not self.queue:
-            context.window_manager.event_timer_remove(self.timer)
-            self.finish(context)
-            return {"FINISHED"}
-        self.waited += 1
-        if self.waited > 100:                     # about 15 s without finishing one tab
-            context.window_manager.event_timer_remove(self.timer)
-            self.report({"ERROR"}, rpt_("Blender did not switch tabs, please try again"))
-            return {"CANCELLED"}
-        key = self.queue[0]
+    def find_window(self):
+        return next((w for w in bpy.context.window_manager.windows if w.as_pointer() == self.window), None)
+
+    def advance(self):
+        """One step. Returns True while there is work left."""
+        window, tool = self.find_window(), bonsai_tool()
+        if window is None or tool is None or tool.Ifc.get() is not self.ifc:
+            return False
+        with bpy.context.temp_override(window=window):
+            if bpy.context.mode != "OBJECT":
+                warn(window, iface_("Interrupted: go back to Object Mode and try again"))
+                return False
+            if not self.queue:
+                self.finish(window)
+                return False
+            self.waited += 1
+            base = find_workspace(self.base)
+            if self.waited > 150 or base is None:           # about 15 s without finishing one tab
+                warn(window, iface_("Blender did not switch tabs, please try again"))
+                return False
+            self.open_tab(window, base, self.queue[0])
+        return True
+
+    def open_tab(self, window, base, key):
         if self.step == 0:
             view = find_view(key)
-            window.workspace = view or self.base
+            window.workspace = view or base
             self.step = 4 if view else 1
         elif self.step == 1:
-            if context.workspace == self.base:
-                self.before = set(bpy.data.workspaces)
+            if window.workspace == base:
+                self.before = {w.session_uid for w in bpy.data.workspaces}
                 bpy.ops.workspace.duplicate()
                 self.step = 2
+            else:
+                window.workspace = base
         elif self.step == 2:
-            created = set(bpy.data.workspaces) - self.before
-            if created:
-                view = created.pop()
+            view = next((w for w in bpy.data.workspaces if w.session_uid not in self.before), None)
+            if view:
                 view[KEY] = key
                 if ROOM in view:
                     del view[ROOM]
                 view.name = iface_("Whole project") if key == WHOLE else self.storeys.names[key]
                 window.workspace = view
                 self.step = 3
-        elif window.workspace.get(KEY) == key:
-            if self.step == 3 and join_viewports(window):   # one pair per tick
-                return {"RUNNING_MODAL"}
-            self.ready(key)
+        elif window.workspace.get(KEY) != key:              # not redrawn yet, or the user went to another tab
+            view = find_view(key)
+            if view is None:
+                self.step = 0
+            elif self.waited % 5 == 0:
+                window.workspace = view
+        elif self.step == 4 or not join_viewports(window):  # joins one pair per tick, only in a tab just created
+            self.ready(window, key)
             self.queue.pop(0)
             self.step = self.waited = 0
-        return {"RUNNING_MODAL"}
 
 
-class ARQBOOM_OT_create_floor_views(TabBuilder, bpy.types.Operator):
+def advance():
+    """Timer that carries the current job on. Blender drops it by itself when another .blend is opened."""
+    global job
+    try:
+        if job and job.advance():
+            return 0.1
+    except Exception as error:
+        print("ArqBoom Floor Viewer:", error)
+    job = None
+    return None
+
+
+def start(*args):
+    global job
+    job = Job(*args)
+    if job.base is None:
+        warn(bpy.context.window, iface_("No tab with a 3D viewport was found"))
+        job = None
+        return {"CANCELLED"}
+    bpy.app.timers.register(advance, first_interval=0.05)
+    return {"FINISHED"}
+
+
+class ARQBOOM_OT_create_floor_views(bpy.types.Operator):
     bl_idname = "arqboom.create_floor_views"
     bl_label = "Create Floor Views"
     bl_description = "Create one tab for the whole project and one for each storey of the open project"
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and bonsai_tool() is not None
+        return context.mode == "OBJECT" and not busy() and bonsai_tool() is not None
 
     def execute(self, context):
-        self.storeys, self.empty = Storeys(bonsai_tool()), []
-        keys = list(self.storeys.names)
-        self.skipped = len(keys) - free_local_views()
-        if self.skipped > 0:
-            keys = keys[:-self.skipped]
-        return self.start(context, keys[::-1] + [WHOLE])    # backwards: each finished tab goes to the front of the list
+        storeys, empty = Storeys(bonsai_tool()), []
+        keys = list(storeys.names)
+        skipped = len(keys) - free_local_views()
+        if skipped > 0:
+            keys = keys[:-skipped]
 
-    def ready(self, key):
-        if ROOM in self.window.workspace:
-            del self.window.workspace[ROOM]
-        if not build_view(self.window, self.storeys) and key != WHOLE:
-            self.empty.append(self.storeys.names[key])
-        bpy.ops.workspace.reorder_to_front()
+        def ready(window, key):
+            if ROOM in window.workspace:
+                del window.workspace[ROOM]
+            if not build_view(window, storeys) and key != WHOLE:
+                empty.append(storeys.names[key])
+            bpy.ops.workspace.reorder_to_front()
 
-    def finish(self, context):
-        if self.skipped > 0:
-            self.report({"WARNING"}, rpt_("Blender allows 16 isolated views at a time: {} storeys were left out").format(self.skipped))
-        elif self.empty:
-            self.report({"WARNING"}, rpt_("Storeys with nothing to show: {}").format(", ".join(self.empty)))
-        else:
-            self.report({"INFO"}, rpt_("Floor views ready: click the tabs at the top of the window"))
-        names = [w.name for key in (WHOLE, *self.storeys.names) if (w := find_view(key))]
+        def finish(window):
+            names = [w.name for key in (WHOLE, *storeys.names) if (w := find_view(key))]
+            lines = [(iface_("Click a tab in the top row of the window, beside the Help menu:"), "NONE")]
+            lines += [(name, "WORKSPACE") for name in names[:8]] + ([("...", "NONE")] if len(names) > 8 else [])
+            lines.append((iface_("To see a single room, use the Rooms menu, beside Floors"), "HOME"))
+            if skipped > 0:
+                lines.append((iface_("Blender allows 16 isolated views at a time. Storeys left out: ") + str(skipped), "ERROR"))
+            if empty:
+                lines.append((iface_("Storeys with nothing to show: ") + ", ".join(n[:40] for n in empty[:8]), "ERROR"))
+            popup(window, iface_("Floor views ready"), lines, "CHECKMARK")
 
-        def draw(popup, _context):
-            popup.layout.label(text=iface_("Click a tab in the top row of the window, beside the Help menu:"), translate=False)
-            for name in names[:8]:
-                popup.layout.label(text=name, icon="WORKSPACE", translate=False)
-            if len(names) > 8:
-                popup.layout.label(text="...", translate=False)
-            popup.layout.separator()
-            popup.layout.label(text=iface_("To see a single room, use the Rooms menu, beside Floors"), icon="HOME", translate=False)
-
-        context.window_manager.popup_menu(draw, title=iface_("Floor views ready"), icon="CHECKMARK")
+        return start(context, storeys, keys[::-1] + [WHOLE], ready, finish)    # backwards: each tab goes to the front
 
 
-class ARQBOOM_OT_show_room(TabBuilder, bpy.types.Operator):
+class ARQBOOM_OT_show_room(bpy.types.Operator):
     bl_idname = "arqboom.show_room"
     bl_label = "Show Room"
     bl_description = "Show only this room, in the tab of its floor"
@@ -399,32 +482,29 @@ class ARQBOOM_OT_show_room(TabBuilder, bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and bonsai_tool() is not None
+        return context.mode == "OBJECT" and not busy() and bonsai_tool() is not None
 
     def execute(self, context):
-        tool = bonsai_tool()
-        key = next((storey.GlobalId for storey, rooms in rooms_by_storey(tool) if any(r.GlobalId == self.room for r in rooms)), None)
-        if key is None:
+        tool, room = bonsai_tool(), self.room
+        entity = find_room(tool, room)
+        storey = storey_of(entity) if entity else None
+        if storey is None:
             self.report({"ERROR"}, rpt_("This room was not found in the open project"))
             return {"CANCELLED"}
-        if find_view(key) is None and not free_local_views(everything=True):
+        if find_view(storey.GlobalId) is None and not free_local_views(everything=True):
             self.report({"ERROR"}, rpt_("Blender allows 16 isolated views at a time: close a floor tab and try again"))
             return {"CANCELLED"}
-        self.storeys, self.shown = Storeys(tool), False
-        return self.start(context, [key])
+        storeys = Storeys(tool)
 
-    def ready(self, key):
-        self.window.workspace[ROOM] = self.room
-        self.shown = build_view(self.window, self.storeys)
-        if not self.shown:                        # never leave an empty tab behind
-            self.window.workspace.pop(ROOM, None)
-            build_view(self.window, self.storeys)
+        def ready(window, _key):
+            window.workspace[ROOM] = room
+            if not build_view(window, storeys):             # never leave an empty tab behind
+                if ROOM in window.workspace:
+                    del window.workspace[ROOM]
+                build_view(window, storeys)
+                warn(window, iface_("This room has no volume or no pieces to show in the project"))
 
-    def finish(self, context):
-        if self.shown:
-            self.report({"INFO"}, rpt_("To see the whole floor again, click Back to Floor, beside the Rooms menu"))
-        else:
-            self.report({"WARNING"}, rpt_("This room has no volume or no pieces to show in the project"))
+        return start(context, storeys, [storey.GlobalId], ready, lambda window: None)
 
 
 class ARQBOOM_OT_show_floor(bpy.types.Operator):
@@ -434,7 +514,7 @@ class ARQBOOM_OT_show_floor(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and context.workspace.get(ROOM) is not None and bonsai_tool() is not None
+        return context.mode == "OBJECT" and not busy() and context.workspace.get(ROOM) is not None and bonsai_tool() is not None
 
     def execute(self, context):
         del context.workspace[ROOM]
@@ -449,7 +529,7 @@ class ARQBOOM_OT_update_floor_view(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and context.workspace.get(KEY) is not None and bonsai_tool() is not None
+        return context.mode == "OBJECT" and not busy() and context.workspace.get(KEY) is not None and bonsai_tool() is not None
 
     def execute(self, context):
         if not build_view(context.window, Storeys(bonsai_tool())):
@@ -495,10 +575,12 @@ class ARQBOOM_MT_rooms(bpy.types.Menu):
             if i:
                 layout.separator()
             layout.label(text=storey.Name or storey.LongName or iface_("Unnamed storey"), icon="WORKSPACE", translate=False)
-            for room in rooms:
+            for room in rooms[:MAX_LISTED]:
                 shown = context.workspace.get(ROOM) == room.GlobalId
                 icon = "RADIOBUT_ON" if shown else "RADIOBUT_OFF"
                 layout.operator("arqboom.show_room", text=room_label(room), icon=icon, translate=False).room = room.GlobalId
+            if len(rooms) > MAX_LISTED:
+                layout.label(text="...", translate=False)
 
 
 def draw_menu(self, context):
@@ -555,10 +637,10 @@ PT_BR = {
     ("Operator", "Update This View"): "Atualizar esta vista",
     ("*", "Build the view of this tab again"): "Monta de novo a vista desta aba",
     ("*", "No tab with a 3D viewport was found"): "Nenhuma aba com vista 3D foi encontrada",
-    ("*", "Blender allows 16 isolated views at a time: {} storeys were left out"):
-        "O Blender aceita 16 vistas isoladas ao mesmo tempo: {} andares ficaram de fora",
-    ("*", "Storeys with nothing to show: {}"): "Andares sem nada para mostrar: {}",
-    ("*", "Floor views ready: click the tabs at the top of the window"): "Vistas prontas: clique nas abas no alto da tela",
+    ("*", "Blender allows 16 isolated views at a time. Storeys left out: "):
+        "O Blender aceita 16 vistas isoladas ao mesmo tempo. Andares que ficaram de fora: ",
+    ("*", "Storeys with nothing to show: "): "Andares sem nada para mostrar: ",
+    ("*", "Interrupted: go back to Object Mode and try again"): "Interrompido: volte ao modo de objeto e tente de novo",
     ("*", "Blender did not switch tabs, please try again"): "O Blender não trocou de aba, tente de novo",
     ("*", "Rooms"): "Ambientes",
     ("*", "Unnamed room"): "Ambiente sem nome",
@@ -571,8 +653,6 @@ PT_BR = {
         "Clique em uma aba na primeira linha da janela, ao lado do menu Ajuda:",
     ("*", "To see a single room, use the Rooms menu, beside Floors"):
         "Para ver um só ambiente, use o menu Ambientes, ao lado de Andares",
-    ("*", "To see the whole floor again, click Back to Floor, beside the Rooms menu"):
-        "Para ver o andar inteiro de novo, clique em Voltar ao andar, ao lado do menu Ambientes",
     ("*", "This room was not found in the open project"): "Este ambiente não foi encontrado no projeto aberto",
     ("*", "This room has no volume or no pieces to show in the project"):
         "Este ambiente não tem volume ou não tem peças para mostrar no projeto",
@@ -604,6 +684,12 @@ def register():
 
 
 def unregister():
+    global job
+    if busy():
+        bpy.app.timers.unregister(advance)
+    job = None
+    pending.clear()
+    known_objects.clear()
     if bpy.app.timers.is_registered(add_new_objects):
         bpy.app.timers.unregister(add_new_objects)
     bpy.types.VIEW3D_MT_editor_menus.remove(draw_menu)

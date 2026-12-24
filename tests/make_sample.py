@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Writes a small made-up building to test the add-on. Usage: make_sample.py OUT.ifc [IFC4|IFC2X3] [storeys] [mm|m] [rooms|norooms]"""
+"""Writes a small made-up building to test the add-on. Usage: make_sample.py OUT.ifc [IFC4|IFC2X3] [storeys] [mm|m] [rooms|norooms] [extra pieces per storey]"""
 import sys
 
 import numpy as np
 import ifcopenshell.api as api
 
-out, schema, count, unit, rooms = (sys.argv[1:] + ["IFC4", "3", "mm", "rooms"][len(sys.argv) - 2:])[:5]
-count = int(count)
+out, schema, count, unit, rooms, extra = (sys.argv[1:] + ["IFC4", "3", "mm", "rooms", "0"][len(sys.argv) - 2:])[:6]
+count, extra = int(count), int(extra)
 H = 3.0
 f = api.run("project.create_file", version=schema)
 project = api.run("root.create_entity", f, ifc_class="IfcProject", name="Sample building")
@@ -69,6 +69,8 @@ for i in range(count + 1):
             m[:3, 3] = (start, 0.15, z)
             api.run("geometry.edit_object_placement", f, product=space, matrix=m, is_si=True)
         box("IfcFurnishingElement", "Bed", s, (1.4, 1.9, 0.5), (0.6, 3.4, z))
+    for k in range(extra):
+        box("IfcFurnishingElement", f"Box {k}", s, (0.05, 0.05, 0.05), (0.3 + k % 60 * 0.12, 0.3 + k // 60 % 40 * 0.13, z + 0.6 + k // 2400 * 0.1))
     if i == 0:
         box("IfcColumn", "Tall column", s, (0.3, 0.3, H * count), (1, 1, z))
 f.write(out)
