@@ -1,0 +1,71 @@
+# ArqBoom Bonsai 3D Floor Viewer
+
+*[English](README.md)*
+
+Complemento para o [Blender](https://www.blender.org/) com o [Bonsai](https://bonsaibim.org/). Ele cria uma aba 3D para cada andar do projeto IFC aberto, sem o forro e sem os andares de cima, e mais uma aba com o projeto inteiro. Também mostra cada ambiente isolado.
+
+![Uma aba por andar, no alto da janela](docs/floor-view.png)
+
+O modelo é um só: o que você muda em uma aba muda em todas. O complemento não grava nada no arquivo IFC.
+
+## Instalar
+
+Você precisa do Blender 5.1 ou mais novo, com o Bonsai instalado.
+
+**Com atualizações pelo Blender:**
+
+1. Em **Edit > Preferences > Get Extensions > Repositories**, clique em **+ > Add Remote Repository**.
+2. Cole o endereço abaixo e marque **Check for Updates on Startup**.
+3. Procure "ArqBoom" e clique em **Install**.
+
+```
+https://raw.githubusercontent.com/danielcarli/ArqBoom-Extensions/main/index.json
+```
+
+**Pelo arquivo:**
+
+1. Baixe o arquivo [`arqboom_floor_viewer-1.1.1.zip`](dist/arqboom_floor_viewer-1.1.1.zip) (botão **Download raw file**). Não descompacte.
+2. Arraste o zip para dentro da janela do Blender e confirme. Outro caminho: **Edit > Preferences > Get Extensions**, seta no canto, **Install from Disk**.
+
+Desinstale essa cópia antes de passar para o endereço acima, porque duas cópias entram em conflito.
+
+## Usar
+
+1. Abra o projeto em **File > Open IFC Project**.
+2. No alto da vista 3D, clique em **Floors > Create Floor Views** (com o Blender em português, **Andares > Criar as vistas por andar**).
+3. Espere alguns segundos e clique nas abas no alto da janela.
+
+Para ver um só ambiente, abra o menu **Rooms** (**Ambientes**), ao lado de **Floors**, e clique no nome dele. Ele abre na aba do andar dele. Para ver o andar inteiro de novo, clique em **Back to Floor** (**Voltar ao andar**), no mesmo lugar.
+
+![Um ambiente isolado](docs/room-view.png)
+
+Uma peça nova aparece sozinha na aba do andar dela. Se algo ficar fora do lugar, use **Floors > Update This View**.
+
+As abas não ficam no arquivo IFC. Ao abrir o projeto de novo, crie as vistas outra vez.
+
+## Para o resultado sair bom
+
+- Cada peça precisa estar no seu pavimento (`IfcBuildingStorey`).
+- O forro precisa ser `IfcCovering` do tipo `CEILING`. O telhado precisa ser `IfcRoof`, ou `IfcSlab` do tipo `ROOF`. Um forro feito como laje comum continua aparecendo e tapa a vista.
+- Cada ambiente precisa ser um `IfcSpace` com volume, dentro do seu pavimento. Sem isso, o menu **Rooms** fica vazio e avisa.
+- As paredes e o piso de um ambiente aparecem inteiros, mesmo quando continuam no ambiente vizinho.
+- Peças que sobem até o andar de cima, como chaminés e prumadas, só aparecem na aba do projeto inteiro. As paredes aparecem sempre.
+
+## Limites
+
+- O Blender aceita no máximo 16 vistas isoladas ao mesmo tempo. Em um prédio mais alto, os andares de cima ficam sem aba, e o complemento avisa.
+- Testado no Blender 5.3.1 com o Bonsai 0.9.0, em Linux, com arquivos IFC4 e IFC2X3.
+
+## Segurança e desempenho
+
+O complemento não usa a rede, não abre nem grava arquivos, não pede permissões ao Blender e não muda o projeto IFC. A cada versão, uma bateria de testes confere isso e ainda:
+
+- abre projetos com defeito (nomes estranhos, dados faltando, ambientes sem volume, pavimentos em círculo);
+- interrompe o trabalho no meio (fechar a janela, apagar abas, abrir outro projeto, desfazer, desligar o complemento);
+- mede o tempo em um projeto de 5 mil peças.
+
+Mesmo assim, salve o projeto antes de experimentar qualquer complemento novo.
+
+## Licença
+
+[GPL-3.0-or-later](LICENSE), a mesma do Bonsai. Este é um projeto independente, sem vínculo com o Bonsai, o IfcOpenShell ou a Blender Foundation.
