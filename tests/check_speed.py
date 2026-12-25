@@ -64,16 +64,18 @@ def script():
     check(longest, 1, "longest pause while creating the tabs")
     check(timed(addon.add_new_objects, times=5), 0.02, "check made every second, with the tabs")
     check(timed(addon.rooms_by_storey, tool, times=3), 0.1, "opening the Rooms menu")
-    worst = 0
     rooms = [r for _, group in addon.rooms_by_storey(tool) for r in group][:16]
-    for room in rooms:
-        longest = 0
-        with bpy.context.temp_override(window=window):
-            bpy.ops.arqboom.show_room(room=room.GlobalId)
-        while addon.busy():
-            yield 0.1
-        worst = max(worst, longest)
-    check(worst, 1, f"slowest of {len(rooms)} rooms to isolate")
+    for isometric in (False, True):
+        worst = 0
+        for room in rooms:
+            longest = 0
+            with bpy.context.temp_override(window=window):
+                bpy.ops.arqboom.show_room(room=room.GlobalId, isometric=isometric)
+            while addon.busy():
+                yield 0.1
+            worst = max(worst, longest)
+        check(worst, 2 if isometric else 1, f"slowest of {len(rooms)} rooms to " + ("show as an isometric cutaway" if isometric else "isolate"))
+    check(timed(addon.add_new_objects, times=5), 0.02, "check made every second, with an isometric view open")
     # a new piece in the project
     window.workspace = next(w for w in tabs if w[KEY] != "WHOLE")
     yield 1

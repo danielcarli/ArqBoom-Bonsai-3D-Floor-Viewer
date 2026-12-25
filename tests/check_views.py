@@ -126,8 +126,59 @@ def script():
         elif room.LongName == "Living room":
             check(names == ["East wall", "North wall", "Partition", "Slab", "South wall", "Table"], f"{label}: the right pieces")
         shot(f"room{i}")
+    # the first room as an isometric cutaway, from each corner, and back
     if rooms:
-        inside = len(shown)
+        with bpy.context.temp_override(window=window()):
+            bpy.ops.arqboom.show_room("EXEC_DEFAULT", room=rooms[0].GlobalId)
+        yield 0.5
+        while busy():
+            yield 0.25
+        yield 0.5
+        addon = next(m for n, m in sys.modules.items() if n.endswith("." + KEY))
+
+        def isometric(**options):
+            with bpy.context.temp_override(window=window()):
+                bpy.ops.arqboom.isometric("EXEC_DEFAULT", **options)
+
+        def seen():
+            space = viewport().spaces.active
+            return {o.name for o in bpy.data.objects if o.type == "MESH" and tool.Ifc.get_entity(o) and o.visible_in_viewport_get(space)}
+
+        def look():
+            shading, overlay = viewport().spaces.active.shading, viewport().spaces.active.overlay
+            return (shading.type, shading.light, shading.color_type, shading.background_type, tuple(shading.background_color), shading.show_cavity,
+                    overlay.show_wireframes, round(overlay.wireframe_threshold, 3), overlay.show_floor, overlay.show_cursor)
+
+        everything, normal = seen(), look()
+        walls = {o for o in everything if o.startswith("IfcWall")}
+        isometric()
+        yield 0.6
+        first = window().workspace["arqboom_corner"]
+        for turn in range(4):
+            cut = addon.cutaway.cuts[window().workspace.session_uid]
+            view = viewport().spaces.active.region_3d
+            check(view.view_perspective == "ORTHO" and view.use_clip_planes and look() != normal, f"isometric, corner {turn + 1}: parallel view, cut and drawn")
+            check(seen() < everything and seen() & walls, f"isometric, corner {turn + 1}: {len(walls - seen())} of {len(walls)} walls out of the way")
+            top = [side for side in cut.sides if side[0].z > 0.9 and side[2]]
+            fronts = [side for side in cut.sides if side[0].dot(cut.box.viewer) > 0.1 and side[2]]
+            check(len(top) == 1 and len(fronts) == 2, f"isometric, corner {turn + 1}: cuts filled on the top and on the 2 sides in front")
+            shot(f"iso{turn}")
+            isometric(turn=True)
+            yield 0.6
+        check(window().workspace["arqboom_corner"] == first, "isometric: 4 turns come back to the first corner")
+        cut = addon.cutaway.cuts[window().workspace.session_uid]
+        old = cut.signature
+        moved = bpy.data.objects[next(iter(seen() & walls))]
+        moved.location.z -= 0.3
+        yield 2.5
+        check(cut.signature != old, "isometric: the filled cut follows a wall that was moved")
+        moved.location.z += 0.3
+        isometric()
+        yield 0.6
+        check(seen() == everything and look() == normal and not viewport().spaces.active.region_3d.use_clip_planes, "isometric off: the room and the display settings are back")
+        isometric()
+        yield 0.6
+        inside = len(everything)
         with bpy.context.temp_override(window=window()):
             bpy.ops.arqboom.show_floor()
         yield 0.6
@@ -138,6 +189,7 @@ def script():
             if w.get("arqboom_room"):
                 with bpy.context.temp_override(window=window()):
                     bpy.ops.arqboom.show_floor()
+        check(look() == normal and not addon.cutaway.cuts, "back to floor from the isometric view: display settings are back")
         check(whole > inside and not any(w.get("arqboom_room") for w in views()), f"back to floor: {inside} -> {whole} pieces")
     check(len(ifc.by_type("IfcRoot")) == before, "nothing added to the IFC by the views")
     # a piece created in any tab has to show up in the tab of its storey, and only there

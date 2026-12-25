@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ArqBoom
 # SPDX-License-Identifier: GPL-3.0-or-later
 """ArqBoom Bonsai 3D Floor Viewer: one Blender tab (workspace) per storey of the IFC project open in Bonsai,
-and a menu that isolates each room in the tab of its storey.
+and a menu that isolates each room in the tab of its storey, also as an isometric cutaway.
 
 Each tab uses Blender's local view. There is a single model, so an edit made in one tab shows in all of them.
 Nothing is written to the IFC file.
@@ -13,8 +13,11 @@ from bpy.app.translations import pgettext_iface as iface_, pgettext_rpt as rpt_
 from mathutils import Euler, Vector
 from mathutils.bvhtree import BVHTree
 
+from . import cutaway
+
 KEY = "arqboom_floor_viewer"      # custom property of our workspaces: storey GlobalId, or WHOLE
 ROOM = "arqboom_room"             # custom property: GlobalId of the room (IfcSpace) shown in the tab, if any
+CORNER = "arqboom_corner"         # custom property: corner (0 to 3) the isometric view of the room is seen from, if it is on
 WHOLE = "WHOLE"
 MAX_LOCAL_VIEWS = 16              # Blender's limit of local views open at the same time
 MIN_STOREY_HEIGHT = 1.5           # m; closer levels (split level, slab level) are not "the storey above"
@@ -211,7 +214,7 @@ def find_room(tool, guid):
 
 
 def frame(area, region, points):
-    """Point the 3D viewport at the points, just far enough to fit them all."""
+    """Point the 3D viewport, in perspective or not, at the points, just far enough to fit them all."""
     space = area.spaces.active
     view = space.region_3d
     turn = view.view_rotation.to_matrix()
@@ -220,7 +223,12 @@ def frame(area, region, points):
     longer = max(region.width, region.height)
     limits = slope * region.width / longer, slope * region.height / longer
     local = [turn.transposed() @ (p - centre) for p in points]
-    distance = max(p.z + abs(p[i]) / limits[i] for p in local for i in (0, 1))
+    if view.view_perspective == "ORTHO":
+        middle = [(min(p[i] for p in local) + max(p[i] for p in local)) / 2 for i in (0, 1)]
+        centre += turn @ Vector((*middle, 0))
+        distance = max(abs(p[i] - middle[i]) / limits[i] for p in local for i in (0, 1))
+    else:
+        distance = max(p.z + abs(p[i]) / limits[i] for p in local for i in (0, 1))
     view.view_location, view.view_distance = centre, distance * 1.12
 
 
@@ -244,6 +252,18 @@ def free_local_views(everything=False):
     return max(0, MAX_LOCAL_VIEWS - used)
 
 
+def forget_room(workspace):
+    for name in (ROOM, CORNER):
+        if name in workspace:
+            del workspace[name]
+
+
+def shown_pieces(tool, space, layer):
+    """(object, IFC element) of what the viewport shows, without the spaces and other things that are not built."""
+    pieces = [(o, tool.Ifc.get_entity(o)) for o in layer.objects if o.type == "MESH" and o.visible_in_viewport_get(space)]
+    return [(o, e) for o, e in pieces if e is not None and e.is_a("IfcElement") and not e.is_a("IfcFeatureElement")]
+
+
 def build_view(window, storeys):
     """Isolate the room or the storey of the window's current tab. Returns False when there is nothing to show."""
     workspace, tool = window.workspace, storeys.tool
@@ -253,18 +273,21 @@ def build_view(window, storeys):
     space = area.spaces.active
     region = next(r for r in area.regions if r.type == "WINDOW")
     layer = window.view_layer
+    if bpy.context.mode == "OBJECT":
+        cutaway.close(workspace, space)
     room = None
     if workspace.get(ROOM):
         entity = find_room(tool, workspace[ROOM])
         obj = tool.Ifc.get_object(entity) if entity else None
         if obj is None or obj.type != "MESH" or not obj.data.polygons:
-            del workspace[ROOM]
+            forget_room(workspace)
             return False
         try:
             room = Room(obj)
         except ValueError:
-            del workspace[ROOM]
+            forget_room(workspace)
             return False
+    box = None
     selected, active = [o for o in layer.objects if o.select_get()], layer.objects.active
     with bpy.context.temp_override(window=window, area=area, region=region, space_data=space):
         if bpy.context.mode != "OBJECT":
@@ -276,6 +299,13 @@ def build_view(window, storeys):
         targets = [o for o in layer.objects if o.visible_get() and (key == WHOLE or storeys.of(o, only=key) == key)]
         if room:
             targets = [o for o in targets if room.includes(o, tool.Ifc.get_entity(o))]
+        if room and targets and CORNER in workspace:
+            pieces = [(o, tool.Ifc.get_entity(o)) for o in targets]
+            if workspace[CORNER] < 0:             # not chosen yet
+                workspace[CORNER] = cutaway.best_corner(room, pieces)
+            box = cutaway.Box(room, workspace[CORNER])
+            box.fit(room, pieces)
+            targets = [o for o, e in pieces if not cutaway.hides(room, o, e, box.viewer)]
         for o in selected:
             o.select_set(False)
         for o in targets:
@@ -284,10 +314,18 @@ def build_view(window, storeys):
             space.region_3d.view_perspective = "PERSP"
             angles = (62, 0, -28) if key == WHOLE else (32, 0, 0) if room else (38, 0, 0)
             space.region_3d.view_rotation = Euler([radians(a) for a in angles]).to_quaternion()
+            if box:
+                space.region_3d.view_perspective, space.region_3d.view_rotation = "ORTHO", box.rotation
             if targets:
                 if key != WHOLE:
                     bpy.ops.view3d.localview(frame_selected=False)
-                if room:
+                if box:
+                    frame(area, region, box.corners())
+                    cutaway.drawing_look(workspace, space)
+                    cutaway.clip(area, box)
+                    cut = cutaway.cuts[workspace.session_uid] = cutaway.Cut(box)
+                    cut.update(shown_pieces(tool, space, layer))
+                elif room:
                     frame(area, region, room.points)
                 else:
                     bpy.ops.view3d.view_selected(use_all_regions=False)
@@ -396,8 +434,7 @@ class Job:
             view = next((w for w in bpy.data.workspaces if w.session_uid not in self.before), None)
             if view:
                 view[KEY] = key
-                if ROOM in view:
-                    del view[ROOM]
+                forget_room(view)
                 view.name = iface_("Whole project") if key == WHOLE else self.storeys.names[key]
                 window.workspace = view
                 self.step = 3
@@ -453,8 +490,7 @@ class ARQBOOM_OT_create_floor_views(bpy.types.Operator):
             keys = keys[:-skipped]
 
         def ready(window, key):
-            if ROOM in window.workspace:
-                del window.workspace[ROOM]
+            forget_room(window.workspace)
             if not build_view(window, storeys) and key != WHOLE:
                 empty.append(storeys.names[key])
             bpy.ops.workspace.reorder_to_front()
@@ -479,13 +515,20 @@ class ARQBOOM_OT_show_room(bpy.types.Operator):
     bl_description = "Show only this room, in the tab of its floor"
 
     room: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    isometric: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        if properties.isometric:
+            return iface_("Isometric view of this room, without the ceiling and the two walls in front")
+        return iface_(cls.bl_description)
 
     @classmethod
     def poll(cls, context):
         return context.mode == "OBJECT" and not busy() and bonsai_tool() is not None
 
     def execute(self, context):
-        tool, room = bonsai_tool(), self.room
+        tool, room, isometric = bonsai_tool(), self.room, self.isometric
         entity = find_room(tool, room)
         storey = storey_of(entity) if entity else None
         if storey is None:
@@ -497,10 +540,12 @@ class ARQBOOM_OT_show_room(bpy.types.Operator):
         storeys = Storeys(tool)
 
         def ready(window, _key):
+            forget_room(window.workspace)
             window.workspace[ROOM] = room
+            if isometric:
+                window.workspace[CORNER] = -1
             if not build_view(window, storeys):             # never leave an empty tab behind
-                if ROOM in window.workspace:
-                    del window.workspace[ROOM]
+                forget_room(window.workspace)
                 build_view(window, storeys)
                 warn(window, iface_("This room has no volume or no pieces to show in the project"))
 
@@ -517,8 +562,36 @@ class ARQBOOM_OT_show_floor(bpy.types.Operator):
         return context.mode == "OBJECT" and not busy() and context.workspace.get(ROOM) is not None and bonsai_tool() is not None
 
     def execute(self, context):
-        del context.workspace[ROOM]
+        forget_room(context.workspace)
         build_view(context.window, Storeys(bonsai_tool()))
+        return {"FINISHED"}
+
+
+class ARQBOOM_OT_isometric(bpy.types.Operator):
+    bl_idname = "arqboom.isometric"
+    bl_label = "Isometric"
+    bl_description = "Turn on or off the isometric view of this room, without the ceiling and the two walls in front"
+
+    turn: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        return iface_("See the room from the next corner" if properties.turn else cls.bl_description)
+
+    @classmethod
+    def poll(cls, context):
+        return ARQBOOM_OT_show_floor.poll(context)
+
+    def execute(self, context):
+        workspace = context.workspace
+        if self.turn and CORNER in workspace:
+            workspace[CORNER] = (workspace[CORNER] + 1) % 4
+        elif CORNER in workspace:
+            del workspace[CORNER]
+        else:
+            workspace[CORNER] = -1
+        if not build_view(context.window, Storeys(bonsai_tool())):
+            self.report({"WARNING"}, rpt_("This view has nothing to show in the open project"))
         return {"FINISHED"}
 
 
@@ -549,38 +622,53 @@ class ARQBOOM_MT_floors(bpy.types.Menu):
         self.layout.operator("arqboom.update_floor_view", icon="FILE_REFRESH")
 
 
+def list_rooms(layout, context, isometric):
+    tool = bonsai_tool()
+    if tool is None:
+        layout.label(text="Open a project first: File > Open IFC Project")
+        return
+    groups = rooms_by_storey(tool)
+    if not groups:
+        layout.label(text="This project has no rooms (IfcSpace)", icon="INFO")
+        layout.label(text="Create them in Bonsai, one space per room, and open this menu again")
+        return
+    if sum(len(rooms) for _, rooms in groups) > MAX_ROOMS_LISTED:
+        groups = [g for g in groups if g[0].GlobalId == context.workspace.get(KEY)]
+        if not groups:
+            layout.label(text="Open the tab of a floor to list its rooms", icon="INFO")
+            return
+    for i, (storey, rooms) in enumerate(groups):
+        if i:
+            layout.separator()
+        layout.label(text=storey.Name or storey.LongName or iface_("Unnamed storey"), icon="WORKSPACE", translate=False)
+        for room in rooms[:MAX_LISTED]:
+            shown = context.workspace.get(ROOM) == room.GlobalId and (CORNER in context.workspace) == isometric
+            icon = "RADIOBUT_ON" if shown else "RADIOBUT_OFF"
+            button = layout.operator("arqboom.show_room", text=room_label(room), icon=icon, translate=False)
+            button.room, button.isometric = room.GlobalId, isometric
+        if len(rooms) > MAX_LISTED:
+            layout.label(text="...", translate=False)
+
+
+class ARQBOOM_MT_isometric(bpy.types.Menu):
+    bl_idname = "ARQBOOM_MT_isometric"
+    bl_label = "Isometric View"
+
+    def draw(self, context):
+        list_rooms(self.layout, context, True)
+
+
 class ARQBOOM_MT_rooms(bpy.types.Menu):
     bl_idname = "ARQBOOM_MT_rooms"
     bl_label = "Rooms"
 
     def draw(self, context):
-        layout, tool = self.layout, bonsai_tool()
-        if tool is None:
-            layout.label(text="Open a project first: File > Open IFC Project")
-            return
-        if context.workspace.get(ROOM):
-            layout.operator("arqboom.show_floor", icon="LOOP_BACK")
-            layout.separator()
-        groups = rooms_by_storey(tool)
-        if not groups:
-            layout.label(text="This project has no rooms (IfcSpace)", icon="INFO")
-            layout.label(text="Create them in Bonsai, one space per room, and open this menu again")
-            return
-        if sum(len(rooms) for _, rooms in groups) > MAX_ROOMS_LISTED:
-            groups = [g for g in groups if g[0].GlobalId == context.workspace.get(KEY)]
-            if not groups:
-                layout.label(text="Open the tab of a floor to list its rooms", icon="INFO")
-                return
-        for i, (storey, rooms) in enumerate(groups):
-            if i:
-                layout.separator()
-            layout.label(text=storey.Name or storey.LongName or iface_("Unnamed storey"), icon="WORKSPACE", translate=False)
-            for room in rooms[:MAX_LISTED]:
-                shown = context.workspace.get(ROOM) == room.GlobalId
-                icon = "RADIOBUT_ON" if shown else "RADIOBUT_OFF"
-                layout.operator("arqboom.show_room", text=room_label(room), icon=icon, translate=False).room = room.GlobalId
-            if len(rooms) > MAX_LISTED:
-                layout.label(text="...", translate=False)
+        if bonsai_tool():
+            if context.workspace.get(ROOM):
+                self.layout.operator("arqboom.show_floor", icon="LOOP_BACK")
+            self.layout.menu("ARQBOOM_MT_isometric", icon="CUBE")
+            self.layout.separator()
+        list_rooms(self.layout, context, False)
 
 
 def draw_menu(self, context):
@@ -588,6 +676,21 @@ def draw_menu(self, context):
     self.layout.menu("ARQBOOM_MT_rooms")
     if context.workspace.get(ROOM):
         self.layout.operator("arqboom.show_floor", icon="LOOP_BACK")
+        isometric = CORNER in context.workspace
+        self.layout.operator("arqboom.isometric", icon="CUBE", depress=isometric)
+        if isometric:
+            self.layout.operator("arqboom.isometric", text="Turn", icon="FILE_REFRESH").turn = True
+
+
+def refresh_cuts():
+    """Fill the cuts of the isometric views on screen again when a piece in them changed."""
+    for uid in set(cutaway.cuts) - {w.session_uid for w in bpy.data.workspaces}:
+        del cutaway.cuts[uid]
+    tool = bonsai_tool() if cutaway.cuts and bpy.context.mode == "OBJECT" else None
+    for window in bpy.context.window_manager.windows if tool else ():
+        cut, area = cutaway.cuts.get(window.workspace.session_uid), view_area([window.screen])
+        if cut and area and area.spaces.active.local_view and cut.update(shown_pieces(tool, area.spaces.active, window.view_layer)):
+            area.tag_redraw()
 
 
 def add_new_objects():
@@ -621,6 +724,8 @@ def add_new_objects():
                         if key is not None:       # leave alone what has no storey, such as a ceiling being drawn
                             o.local_view_set(area.spaces.active, key == view_key)
                         pending[o.session_uid].discard(view_key)
+        if not busy():
+            refresh_cuts()
     except Exception as error:                    # a view must never get in the way of the user's work
         print("ArqBoom Floor Viewer:", error)
     return 1.0
@@ -647,6 +752,14 @@ PT_BR = {
     ("Operator", "Show Room"): "Mostrar o ambiente",
     ("*", "Show only this room, in the tab of its floor"): "Mostra só este ambiente, na aba do andar dele",
     ("Operator", "Back to Floor"): "Voltar ao andar",
+    ("Operator", "Isometric"): "Isométrica",
+    ("*", "Isometric View"): "Vista isométrica",
+    ("Operator", "Turn"): "Girar",
+    ("*", "Turn on or off the isometric view of this room, without the ceiling and the two walls in front"):
+        "Liga ou desliga a vista isométrica deste ambiente, sem o forro e sem as duas paredes da frente",
+    ("*", "Isometric view of this room, without the ceiling and the two walls in front"):
+        "Vista isométrica deste ambiente, sem o forro e sem as duas paredes da frente",
+    ("*", "See the room from the next corner"): "Mostra o ambiente a partir do próximo canto",
     ("*", "Show the whole floor again in this tab"): "Mostra de novo o andar inteiro nesta aba",
     ("*", "Floor views ready"): "Vistas prontas",
     ("*", "Click a tab in the top row of the window, beside the Help menu:"):
@@ -670,21 +783,32 @@ CLASSES = (
     ARQBOOM_OT_update_floor_view,
     ARQBOOM_OT_show_room,
     ARQBOOM_OT_show_floor,
+    ARQBOOM_OT_isometric,
     ARQBOOM_MT_floors,
+    ARQBOOM_MT_isometric,
     ARQBOOM_MT_rooms,
 )
 
 
+draw_handler = None
+
+
 def register():
+    global draw_handler
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.app.translations.register(__name__, {"pt_BR": PT_BR})
     bpy.types.VIEW3D_MT_editor_menus.append(draw_menu)
+    draw_handler = bpy.types.SpaceView3D.draw_handler_add(cutaway.draw_cuts, (), "WINDOW", "POST_VIEW")
     bpy.app.timers.register(add_new_objects, first_interval=2, persistent=True)
 
 
 def unregister():
-    global job
+    global job, draw_handler
+    if draw_handler:
+        bpy.types.SpaceView3D.draw_handler_remove(draw_handler, "WINDOW")
+        draw_handler = None
+    cutaway.cuts.clear()
     if busy():
         bpy.app.timers.unregister(advance)
     job = None

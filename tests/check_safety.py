@@ -10,7 +10,7 @@ import sys
 import tomllib
 import zipfile
 
-IMPORTS = {"__future__", "bpy", "bmesh", "mathutils", "math", "bonsai", "ifcopenshell", "collections", "functools", "itertools"}
+IMPORTS = {"__future__", "bpy", "bmesh", "gpu", "gpu_extras", "mathutils", "math", "bonsai", "ifcopenshell", "collections", "functools", "itertools"}
 CALLS = {"eval", "exec", "compile", "open", "__import__", "input", "breakpoint", "globals", "locals", "vars", "setattr", "delattr"}
 # operators and API that touch files, the network, preferences, other add-ons, or run text as code
 FORBIDDEN = [

@@ -86,12 +86,12 @@ def create():
     in_view(bpy.ops.arqboom.create_floor_views, "INVOKE_DEFAULT")
 
 
-def show(room):
-    in_view(bpy.ops.arqboom.show_room, "INVOKE_DEFAULT", room=room.GlobalId)
+def show(room, isometric=False):
+    in_view(bpy.ops.arqboom.show_room, "INVOKE_DEFAULT", room=room.GlobalId, isometric=isometric)
 
 
 def draw_menus():
-    for name in ("ARQBOOM_MT_floors", "ARQBOOM_MT_rooms"):
+    for name in ("ARQBOOM_MT_floors", "ARQBOOM_MT_rooms", "ARQBOOM_MT_isometric"):
         in_view(bpy.ops.wm.call_menu, name=name)
 
 
@@ -182,6 +182,10 @@ def broken_geometry():
         space = viewport().spaces.active
         location = space.region_3d.view_location
         check(all(abs(v) < 1e12 for v in (*location, space.region_3d.view_distance)), f"room {name}: the view keeps a valid position")
+        show(room, isometric=True)
+        yield from wait()
+        location = space.region_3d.view_location
+        check(all(abs(v) < 1e12 for v in (*location, space.region_3d.view_distance)), f"room {name}, isometric: the view keeps a valid position")
         draw_menus()
         yield 0.5
     # a piece crushed to nothing, whose matrix cannot be inverted
@@ -190,6 +194,16 @@ def broken_geometry():
     show(rooms[-1])
     yield from wait()
     check(window().workspace.get(ROOM) == rooms[-1].GlobalId, "a good room still opens beside a crushed piece")
+    # an open shell with invalid numbers and one with a hole, right where the box cuts
+    for i, z in enumerate((float("nan"), 1.0)):
+        mesh = bpy.data.meshes.new("shell")
+        mesh.from_pydata([(-50, -50, z), (50, -50, 0), (50, 50, 9), (-50, 50, 9)], [], [(0, 1, 2), (0, 2, 3)])
+        obj_of(f.by_type("IfcWall")[i + 1]).data = mesh
+    show(rooms[-1], isometric=True)
+    yield from wait()
+    in_view(bpy.ops.arqboom.isometric, turn=True)
+    yield 1.5
+    check(viewport().spaces.active.region_3d.use_clip_planes, "a good room is still cut beside damaged walls")
 
 
 @define
@@ -222,7 +236,7 @@ def other_project():
     create()
     yield from wait()
     room = ifc().by_type("IfcSpace")[0].GlobalId
-    show(ifc().by_type("IfcSpace")[0])
+    show(ifc().by_type("IfcSpace")[0], isometric=True)
     yield from wait()
     load(other)
     yield 3
@@ -248,7 +262,7 @@ def undo_everything():
     create()
     yield from wait()
     f = ifc()
-    show(f.by_type("IfcSpace")[0])
+    show(f.by_type("IfcSpace")[0], isometric=True)
     yield from wait()
     wall = obj_of(next(e for e in f.by_type("IfcWall") if obj_of(e).visible_in_viewport_get(viewport().spaces.active)))
     for o in bpy.context.selected_objects:
@@ -290,6 +304,8 @@ def switched_off_midway():
     name = next(m for m in bpy.context.preferences.addons.keys() if m.endswith("arqboom_floor_viewer"))
     load(sample)
     yield 1
+    show(ifc().by_type("IfcSpace")[0], isometric=True)
+    yield from wait()
     create()
     yield 0.8
     bpy.ops.preferences.addon_disable(module=name)
@@ -388,6 +404,10 @@ def nothing_written():
     for room in f.by_type("IfcSpace")[:3]:
         show(room)
         yield from wait()
+        show(room, isometric=True)
+        yield from wait()
+        in_view(bpy.ops.arqboom.isometric, turn=True)
+        yield 1.5
     in_view(bpy.ops.arqboom.show_floor)
     draw_menus()
     yield 1
@@ -404,7 +424,7 @@ def saved_blend():
     yield 1
     create()
     yield from wait()
-    show(ifc().by_type("IfcSpace")[0])
+    show(ifc().by_type("IfcSpace")[0], isometric=True)
     yield from wait()
     path = os.path.join(temp, "saved.blend")
     bpy.ops.wm.save_as_mainfile(filepath=path)
