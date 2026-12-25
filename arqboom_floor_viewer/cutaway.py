@@ -366,16 +366,27 @@ def draw_cuts():
 
 
 def clip(area, box):
-    """Cut the viewport by the box. Blender keeps what is on the positive side of each plane."""
-    view = area.spaces.active.region_3d
+    """Cut the viewport by the box. Blender keeps what is on the positive side of each plane.
+
+    Blender only cuts, and only lets its clipping tool run, in Solid and Wireframe. In the other display modes the planes
+    are left ready, and the cut shows as soon as the user goes back to one of these two.
+    """
+    space = area.spaces.active
+    view, mode = space.region_3d, space.shading.type
+    if mode not in ("SOLID", "WIREFRAME"):
+        space.shading.type = "SOLID"
     # Blender only accepts the planes after its own clipping tool ran, and paints grey the frame given to that tool.
     # So the tool gets a frame of one pixel, very far from the model.
     place = view.view_location.copy()
     view.view_location = place + view.view_rotation @ Vector((10_000, 0, 0))
     view.update()
-    bpy.ops.view3d.clip_border(xmin=0, xmax=1, ymin=0, ymax=1)
-    view.view_location = place
-    view.update()
+    try:
+        bpy.ops.view3d.clip_border(xmin=0, xmax=1, ymin=0, ymax=1)
+    finally:
+        view.view_location = place
+        view.update()
+        if space.shading.type != mode:
+            space.shading.type = mode
     view.clip_planes = [(*-normal, at) for normal, at, _ in box.planes()]
     view.use_clip_planes = True
 

@@ -518,6 +518,89 @@ def large_building():
     check(time.time() - start < 2, f"menus in the tab of a storey with 5000 rooms open in {time.time() - start:.1f} s")
 
 
+def isolates(room, isometric=False):
+    """Opens the room and checks that its tab shows only the room, in its place."""
+    show(room, isometric)
+    yield from wait()
+    workspace, space = window().workspace, viewport().spaces.active
+    names = [o for o in bpy.data.objects if o.type == "MESH" and o.visible_in_viewport_get(space)]
+    check(workspace.get(ROOM) == room.GlobalId and bool(space.local_view), f"{room.Name}: isolated")
+    return {o.name for o in names}
+
+
+@define
+def display_modes():
+    """Views built, cut and changed in every display mode of the viewport."""
+    load(sample)
+    yield 1
+    create()
+    yield from wait()
+    f, wanted = ifc(), None
+    room = f.by_type("IfcSpace")[0]
+    for mode in ("SOLID", "WIREFRAME", "MATERIAL", "RENDERED"):
+        for flat in (False, True):
+            if window().workspace.get(ROOM):
+                in_view(bpy.ops.arqboom.show_floor)
+            viewport().spaces.active.shading.type = mode
+            yield 0.5
+            seen = yield from isolates(room, flat)
+            if not flat:
+                wanted = wanted or seen
+                check(seen == wanted and len(seen) > 0, f"{mode}: the same {len(seen)} pieces as in Solid")
+                check(viewport().spaces.active.shading.type == mode, f"{mode}: the display mode is kept")
+        in_view(bpy.ops.arqboom.show_floor)
+        check(viewport().spaces.active.shading.type == mode, f"{mode}: given back after the isometric view")
+        in_view(bpy.ops.arqboom.toggle_kind, kind="walls")
+        in_view(bpy.ops.arqboom.toggle_kind, kind="walls")
+        in_view(bpy.ops.arqboom.update_floor_view)
+        check(bool(viewport().spaces.active.local_view), f"{mode}: hiding and updating the floor works")
+        yield 0.5
+
+
+@define
+def undo_hidden_rooms():
+    """After an undo, Blender can leave the rooms, which Bonsai hides, at the origin."""
+    load(sample)
+    yield 1
+    create()
+    yield from wait()
+    index = len(ifc().by_type("IfcSpace")) - 1
+    before = []
+    for flat in (False, True):
+        before.append((yield from isolates(ifc().by_type("IfcSpace")[index], flat)))
+    in_view(bpy.ops.arqboom.show_floor)
+    for o in bpy.context.selected_objects:
+        o.select_set(False)
+    wall = next(o for o in bpy.data.objects if o.name.startswith("IfcWall") and o.visible_in_viewport_get(viewport().spaces.active))
+    wall.select_set(True)
+    bpy.context.view_layer.objects.active = wall
+
+    def edit(operator, **kwargs):
+        with bpy.context.temp_override(window=window()):
+            if operator.poll():
+                operator(**kwargs)
+
+    for step in "abc":
+        edit(bpy.ops.ed.undo_push, message=step)
+    for operator in (bpy.ops.ed.undo, bpy.ops.ed.undo, bpy.ops.ed.redo):
+        edit(operator)
+        yield 0.5
+    edit(bpy.ops.bim.override_object_duplicate_move)
+    yield 0.5
+    edit(bpy.ops.ed.undo_push, message="d")
+    edit(bpy.ops.ed.undo)
+    yield 0.5
+    rooms = [obj_of(e) for e in ifc().by_type("IfcSpace")]
+    lost = sum((o.matrix_world.translation - o.matrix_basis.translation).length > 0.01 for o in rooms)
+    check(lost > 0, f"{lost} of {len(rooms)} rooms left at the origin")
+    after = []
+    for flat in (False, True):
+        after.append((yield from isolates(ifc().by_type("IfcSpace")[index], flat)))
+    for flat, old, new in zip((False, True), before, after):
+        missing = old - new
+        check(not missing and len(new) <= len(old) + 1, f"isometric {flat}: the same {len(old)} pieces as before, missing {missing or 0}")
+
+
 def main():
     bpy.context.preferences.view.show_splash = False
     yield 0.5

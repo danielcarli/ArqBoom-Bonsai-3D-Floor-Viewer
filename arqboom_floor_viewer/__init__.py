@@ -37,6 +37,7 @@ MAX_HIDDEN_LISTED = 20            # hidden pieces listed one by one in the panel
 known_objects = set()
 job = None                        # the Job in progress, if any
 present = {}                      # session_uid of the tab: {kind: how many pieces of it the view has}
+trouble = None                    # why build_view had nothing to show the last time, if there is more to say than that
 pending = {}                      # new piece: storey tabs still to be told about it
 
 
@@ -47,6 +48,17 @@ def bonsai_tool():
     except ImportError:
         return None
     return tool if tool.Ifc.get() else None
+
+
+def placement(obj):
+    """World matrix of an object, also when it is hidden.
+
+    Bonsai hides the rooms, and after an undo Blender leaves `matrix_world` of hidden objects at the origin until they
+    are shown again. The position itself is kept, so the matrix is worked out from it.
+    """
+    if obj.parent is None or obj.parent_type != "OBJECT":
+        return obj.matrix_basis.copy()
+    return placement(obj.parent) @ obj.matrix_parent_inverse @ obj.matrix_basis
 
 
 def storey_of(element):
@@ -75,7 +87,7 @@ class Storeys:
         for storey in ifc.by_type("IfcBuildingStorey"):
             obj = tool.Ifc.get_object(storey)
             # the object already is in metres and in Blender's coordinates, even in a georeferenced project
-            z = obj.matrix_world.translation.z if obj else (storey.Elevation or 0) * scale
+            z = placement(obj).translation.z if obj else (storey.Elevation or 0) * scale
             levels.append((z, storey))
         levels.sort(key=lambda level: level[0])
         self.heights = {storey.GlobalId: z for z, storey in levels}
@@ -120,7 +132,8 @@ class Storeys:
             own = container.GlobalId if container is not None else None
         if own not in self.heights:
             return None
-        heights = [(obj.matrix_world @ Vector(corner)).z for corner in obj.bound_box]
+        matrix = placement(obj)
+        heights = [(matrix @ Vector(corner)).z for corner in obj.bound_box]
         low, high, keys = min(heights), max(heights), {own}
         for key, z in self.heights.items():
             # levels too close to its own (split level, slab level) are not another storey
@@ -135,7 +148,7 @@ class Room:
     """The volume of an IfcSpace, to find out which pieces make up the room."""
 
     def __init__(self, obj):
-        mesh, matrix = obj.data, obj.matrix_world
+        mesh, matrix = obj.data, placement(obj)
         mesh.calc_loop_triangles()
         self.points = [matrix @ v.co for v in mesh.vertices]
         triangles = [tuple(t.vertices) for t in mesh.loop_triangles]
@@ -298,6 +311,7 @@ class Content:
         workspace, layer = window.workspace, window.view_layer
         tool, key = storeys.tool, workspace[KEY]
         self.room = self.box = None
+        self.shapeless = False                    # the room has no valid volume
         self.pieces = self.targets = []           # of (object, IFC element)
         if workspace.get(ROOM):
             entity = find_room(tool, workspace[ROOM])
@@ -308,6 +322,7 @@ class Content:
                 self.room = Room(obj)
             except ValueError:
                 forget_room(workspace)
+                self.shapeless = True
                 return
         choice = visibility.Choice(workspace, view_name(workspace))
         isometric = self.room is not None and CORNER in workspace
@@ -362,6 +377,8 @@ def cut_view(window, area, storeys, content):
 
 def build_view(window, storeys):
     """Isolate the room or the storey of the window's current tab. Returns False when there is nothing to show."""
+    global trouble
+    trouble = None
     workspace = window.workspace
     key, area = workspace.get(KEY), view_area([window.screen])
     if area is None or key is None:
@@ -384,6 +401,10 @@ def build_view(window, storeys):
         else:
             content = Content(window, storeys) if key in storeys.heights else None
             if content is None or not content.pieces:
+                if content and content.shapeless:
+                    trouble = iface_("This room has no volume in the project")
+                elif workspace.get(ROOM):
+                    trouble = iface_("No visible piece was found in this room")
                 return False
             if not content.targets:               # the user hid everything: start over instead of an empty view
                 choice = visibility.Choice(workspace, view_name(workspace))
@@ -412,6 +433,7 @@ def build_view(window, storeys):
                 cut_view(window, area, storeys, content)
         except RuntimeError as error:             # e.g. too many local views open
             print("ArqBoom Floor Viewer:", error)
+            trouble = iface_("Blender could not isolate the view: ") + str(error)[:120]
             return False
         finally:
             for o in targets:
@@ -648,9 +670,10 @@ class ARQBOOM_OT_show_room(bpy.types.Operator):
             if isometric:
                 window.workspace[CORNER] = -1
             if not build_view(window, storeys):             # never leave an empty tab behind
+                reason = trouble or iface_("This view has nothing to show in the open project")
                 forget_room(window.workspace)
                 build_view(window, storeys)
-                warn(window, iface_("This room has no volume or no pieces to show in the project"))
+                warn(window, reason)
 
         return start(context, storeys, [storey.GlobalId], ready, lambda window: None)
 
@@ -1046,8 +1069,9 @@ PT_BR = {
     ("*", "To see a single room, use the Rooms menu, beside Floors"):
         "Para ver um só ambiente, use o menu Ambientes, ao lado de Andares",
     ("*", "This room was not found in the open project"): "Este ambiente não foi encontrado no projeto aberto",
-    ("*", "This room has no volume or no pieces to show in the project"):
-        "Este ambiente não tem volume ou não tem peças para mostrar no projeto",
+    ("*", "This room has no volume in the project"): "Este ambiente não tem volume no projeto",
+    ("*", "No visible piece was found in this room"): "Nenhuma peça visível foi encontrada neste ambiente",
+    ("*", "Blender could not isolate the view: "): "O Blender não conseguiu isolar a vista: ",
     ("*", "Blender allows 16 isolated views at a time: close a floor tab and try again"):
         "O Blender aceita 16 vistas isoladas ao mesmo tempo: feche uma aba de andar e tente de novo",
     ("*", "This project has no rooms (IfcSpace)"): "Este projeto não tem ambientes (IfcSpace)",

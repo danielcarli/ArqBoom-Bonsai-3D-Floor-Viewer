@@ -24,7 +24,7 @@ https://raw.githubusercontent.com/danielcarli/ArqBoom-Extensions/main/index.json
 
 **Pelo arquivo:**
 
-1. Baixe o arquivo [`arqboom_floor_viewer-1.3.0.zip`](dist/arqboom_floor_viewer-1.3.0.zip) (botão **Download raw file**). Não descompacte.
+1. Baixe o arquivo [`arqboom_floor_viewer-1.3.1.zip`](dist/arqboom_floor_viewer-1.3.1.zip) (botão **Download raw file**). Não descompacte.
 2. Arraste o zip para dentro da janela do Blender e confirme. Outro caminho: **Edit > Preferences > Get Extensions**, seta no canto, **Install from Disk**.
 
 Desinstale essa cópia antes de passar para o endereço acima, porque duas cópias entram em conflito.
@@ -76,7 +76,7 @@ As abas não ficam no arquivo IFC. Ao abrir o projeto de novo, crie as vistas ou
 ## Limites
 
 - A isométrica mostra o que está modelado: as juntas de um revestimento só aparecem se fizerem parte da peça. Do forro, só aparecem as sancas das duas paredes do fundo.
-- Os cortes aparecem nas exibições **Solid** e **Wireframe** do Blender, não nas renderizadas.
+- Os cortes aparecem nas exibições **Solid** e **Wireframe** do Blender. Em **Material Preview** e **Rendered** a vista também abre, mas o que continua em outros andares, como uma parede externa, aparece com a altura inteira.
 - O Blender aceita no máximo 16 vistas isoladas ao mesmo tempo. Em um prédio mais alto, os andares de cima ficam sem aba, e o complemento avisa.
 - Testado no Blender 5.3.1 com o Bonsai 0.9.0, em Linux, com arquivos IFC4 e IFC2X3.
 

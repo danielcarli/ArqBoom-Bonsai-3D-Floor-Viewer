@@ -22,7 +22,7 @@ You need Blender 5.1 or later, with Bonsai installed.
 https://raw.githubusercontent.com/danielcarli/ArqBoom-Extensions/main/index.json
 ```
 
-**From a file:** download [`arqboom_floor_viewer-1.3.0.zip`](dist/arqboom_floor_viewer-1.3.0.zip) (**Download raw file**), do not unzip it, and drag it into the Blender window. Uninstall this copy before you switch to the address above, because two copies of an add-on clash.
+**From a file:** download [`arqboom_floor_viewer-1.3.1.zip`](dist/arqboom_floor_viewer-1.3.1.zip) (**Download raw file**), do not unzip it, and drag it into the Blender window. Uninstall this copy before you switch to the address above, because two copies of an add-on clash.
 
 ## Use
 
@@ -73,7 +73,7 @@ The menus are in English or Portuguese, following the language of Blender.
 ## Limits
 
 - The isometric view shows what is modelled: tile joints only show if they are part of the piece. Of the ceiling, only the coves along the two far walls show.
-- The cuts show in the **Solid** and **Wireframe** displays of Blender, not in the rendered ones.
+- The cuts show in the **Solid** and **Wireframe** displays of Blender. In **Material Preview** and **Rendered** the view opens too, but what runs on into other storeys, such as an outer wall, shows in full height.
 - Blender allows 16 isolated views at a time. In a taller building the upper storeys get no tab, and the add-on says so.
 - Tested on Blender 5.3.1 with Bonsai 0.9.0 on Linux, with IFC4 and IFC2X3 files.
 
@@ -93,7 +93,7 @@ With Bonsai and the add-on installed:
 
 ```sh
 blender -b --command extension build --source-dir arqboom_floor_viewer --output-dir dist
-python3 tests/run_tests.py --blender blender --zip dist/arqboom_floor_viewer-1.3.0.zip
+python3 tests/run_tests.py --blender blender --zip dist/arqboom_floor_viewer-1.3.1.zip
 ```
 
 ## Licence
