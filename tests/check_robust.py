@@ -93,6 +93,8 @@ def show(room, isometric=False):
 def draw_menus():
     for name in ("ARQBOOM_MT_floors", "ARQBOOM_MT_rooms", "ARQBOOM_MT_isometric"):
         in_view(bpy.ops.wm.call_menu, name=name)
+    in_view(bpy.ops.wm.call_menu, name="VIEW3D_MT_object_context_menu")
+    in_view(bpy.ops.wm.call_panel, name="ARQBOOM_PT_visibility", keep_open=False)
 
 
 def still_works():
@@ -408,6 +410,8 @@ def nothing_written():
         yield from wait()
         in_view(bpy.ops.arqboom.isometric, turn=True)
         yield 1.5
+        in_view(bpy.ops.arqboom.toggle_kind, kind="furniture")
+        in_view(bpy.ops.arqboom.show_hidden)
     in_view(bpy.ops.arqboom.show_floor)
     draw_menus()
     yield 1
@@ -415,6 +419,56 @@ def nothing_written():
     check(digest(sample) == disk, "file on disk unchanged")
     check(state() == before, "objects, selection and hidden pieces unchanged")
     check(sorted(os.listdir(os.path.dirname(sample))) == folder, "no file created beside the project")
+
+
+@define
+def hidden_pieces():
+    """Everything hidden, hidden pieces deleted, unknown categories, and choices damaged by something else."""
+    load(sample)
+    yield 1
+    create()
+    yield from wait()
+    f = ifc()
+    window().workspace = view(f.by_type("IfcBuildingStorey")[0].GlobalId)
+    yield 0.6
+
+    def seen():
+        return [o for o in bpy.data.objects if o.type == "MESH" and o.visible_in_viewport_get(viewport().spaces.active)]
+
+    full = len(seen())
+    for o in bpy.context.selected_objects:
+        o.select_set(False)
+    for o in seen():
+        o.select_set(True)
+    in_view(bpy.ops.arqboom.hide_selected)
+    yield 1.5
+    check(not seen() and not bpy.context.selected_objects, "everything hidden: the view is empty and nothing stays selected")
+    draw_menus()
+    yield 0.5
+    in_view(bpy.ops.arqboom.update_floor_view)
+    yield 0.5
+    check(len(seen()) == full, "updating an empty view brings the pieces back")
+    in_view(bpy.ops.arqboom.toggle_kind, kind="does not exist")
+    wall = f.by_type("IfcWall")[0]
+    obj_of(wall).select_set(True)
+    in_view(bpy.ops.arqboom.hide_selected)
+    bpy.data.objects.remove(obj_of(wall))
+    f.remove(wall)
+    draw_menus()
+    yield 1.5
+    in_view(bpy.ops.arqboom.show_hidden)
+    yield 0.5
+    check(len(seen()) == full - 1, "a hidden piece that was deleted does no harm")
+    show(f.by_type("IfcSpace")[0], isometric=True)
+    yield from wait()
+    in_view(bpy.ops.arqboom.toggle_kind, kind="walls")
+    yield 1.5
+    in_view(bpy.ops.arqboom.isometric, turn=True)
+    yield 1.5
+    check(not any(o.name.startswith("IfcWall") for o in seen()), "walls stay hidden when the isometric view turns")
+    load(other)
+    yield 2
+    yield from still_works()
 
 
 @define

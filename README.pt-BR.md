@@ -24,7 +24,7 @@ https://raw.githubusercontent.com/danielcarli/ArqBoom-Extensions/main/index.json
 
 **Pelo arquivo:**
 
-1. Baixe o arquivo [`arqboom_floor_viewer-1.2.0.zip`](dist/arqboom_floor_viewer-1.2.0.zip) (botão **Download raw file**). Não descompacte.
+1. Baixe o arquivo [`arqboom_floor_viewer-1.3.0.zip`](dist/arqboom_floor_viewer-1.3.0.zip) (botão **Download raw file**). Não descompacte.
 2. Arraste o zip para dentro da janela do Blender e confirme. Outro caminho: **Edit > Preferences > Get Extensions**, seta no canto, **Install from Disk**.
 
 Desinstale essa cópia antes de passar para o endereço acima, porque duas cópias entram em conflito.
@@ -49,6 +49,19 @@ Em **Rooms > Isometric View** (**Ambientes > Vista isométrica**), clique no amb
 - **Isometric** (**Isométrica**) liga e desliga o corte do ambiente aberto.
 - O corte é só visual: as peças continuam inteiras e editáveis. Depois de mover uma parede, use **Floors > Update This View** para o corte acompanhar.
 
+### Mostrar e ocultar
+
+O andar mostra tudo o que passa por ele, como uma chaminé que começa no andar de baixo, cortado no nível do andar de cima. Para tirar algo da frente, use **Visibility** (**Visibilidade**), na mesma barra:
+
+![O painel de visibilidade](docs/visibility.png)
+
+- Clique em uma categoria (paredes, móveis, tubos e dutos...) para ocultar, e clique de novo para mostrar.
+- Para ocultar só algumas peças, selecione e clique em **Hide Selected Pieces** (**Ocultar as peças selecionadas**), ou use o botão direito do mouse na vista 3D.
+- **Ceilings and coves** (**Forros e sancas**) começa oculto na vista do andar. Ligue na mesma lista.
+- **Show Everything Again** (**Mostrar tudo de novo**) traz de volta o que você ocultou.
+
+Cada andar e cada ambiente guarda a sua escolha. Ocultar é só visual: nada muda no arquivo IFC, e a escolha se perde com as abas quando você abre o projeto de novo.
+
 Uma peça nova aparece sozinha na aba do andar dela. Se algo ficar fora do lugar, use **Floors > Update This View**.
 
 As abas não ficam no arquivo IFC. Ao abrir o projeto de novo, crie as vistas outra vez.
@@ -59,11 +72,11 @@ As abas não ficam no arquivo IFC. Ao abrir o projeto de novo, crie as vistas ou
 - O forro precisa ser `IfcCovering` do tipo `CEILING`. O telhado precisa ser `IfcRoof`, ou `IfcSlab` do tipo `ROOF`. Um forro feito como laje comum continua aparecendo e tapa a vista.
 - Cada ambiente precisa ser um `IfcSpace` com volume, dentro do seu pavimento. Sem isso, o menu **Rooms** fica vazio e avisa.
 - Na vista normal, as paredes e o piso de um ambiente aparecem inteiros, mesmo quando continuam no ambiente vizinho.
-- Peças que sobem até o andar de cima, como chaminés e prumadas, só aparecem na aba do projeto inteiro. As paredes aparecem sempre.
 
 ## Limites
 
-- A isométrica mostra o que está modelado: as juntas de um revestimento só aparecem se fizerem parte da peça. Sancas do tipo `CEILING` somem junto com o forro.
+- A isométrica mostra o que está modelado: as juntas de um revestimento só aparecem se fizerem parte da peça. Do forro, só aparecem as sancas das duas paredes do fundo.
+- Os cortes aparecem nas exibições **Solid** e **Wireframe** do Blender, não nas renderizadas.
 - O Blender aceita no máximo 16 vistas isoladas ao mesmo tempo. Em um prédio mais alto, os andares de cima ficam sem aba, e o complemento avisa.
 - Testado no Blender 5.3.1 com o Bonsai 0.9.0, em Linux, com arquivos IFC4 e IFC2X3.
 

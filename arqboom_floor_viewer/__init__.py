@@ -13,7 +13,7 @@ from bpy.app.translations import pgettext_iface as iface_, pgettext_rpt as rpt_
 from mathutils import Euler, Vector
 from mathutils.bvhtree import BVHTree
 
-from . import cutaway
+from . import cutaway, visibility
 
 KEY = "arqboom_floor_viewer"      # custom property of our workspaces: storey GlobalId, or WHOLE
 ROOM = "arqboom_room"             # custom property: GlobalId of the room (IfcSpace) shown in the tab, if any
@@ -21,8 +21,8 @@ CORNER = "arqboom_corner"         # custom property: corner (0 to 3) the isometr
 WHOLE = "WHOLE"
 MAX_LOCAL_VIEWS = 16              # Blender's limit of local views open at the same time
 MIN_STOREY_HEIGHT = 1.5           # m; closer levels (split level, slab level) are not "the storey above"
-CROSSING = 0.5                    # m a piece may rise past the storey above and still be shown
-CROSSING_TOP = 1.2                # m, same, when the storey above is the last one (usually the roof)
+CROSSING = 0.5                    # m of a piece of another storey inside this one for it to show here too (chimney, riser)
+BELOW = 0.6                       # m shown below the level of a floor, for its slab and what hangs from it
 ROOM_REACH = 0.3                  # m from the face of the room to the wall or floor that encloses it
 ROOM_FINISH = 0.08                # m, same, for wall and floor finishes, so that the next room's are left out
 MAX_ROOMS_LISTED = 60             # above this, the menu lists only the rooms of the open tab's storey
@@ -32,9 +32,11 @@ ENCLOSING = ("IfcWall", "IfcSlab", "IfcWindow", "IfcDoor", "IfcCurtainWall", "If
 
 ROOM_LIMIT = 10_000               # m; a room larger than this is damaged data
 MAX_LISTED = 200                  # rooms of one storey in the menu
+MAX_HIDDEN_LISTED = 20            # hidden pieces listed one by one in the panel
 
 known_objects = set()
 job = None                        # the Job in progress, if any
+present = {}                      # session_uid of the tab: {kind: how many pieces of it the view has}
 pending = {}                      # new piece: storey tabs still to be told about it
 
 
@@ -85,11 +87,19 @@ class Storeys:
             if storey is not None:
                 self.placed.update((element.id(), storey.GlobalId) for element in rel.RelatedElements)
 
-    def of(self, obj, only=None):
-        """GlobalId of the storey that shows the object, or None when no storey view should show it.
+        self.found = {}
 
-        With `only`, the answer matters for that storey alone, and pieces of the others are dismissed early.
-        """
+    def above(self, key):
+        """Height of the storey above, or None for the last one."""
+        return min((z for z in self.heights.values() if z >= self.heights[key] + MIN_STOREY_HEIGHT), default=None)
+
+    def of(self, obj):
+        """GlobalIds of the storeys that show the object: its own and the ones it goes through. None when no storey view should."""
+        if obj.session_uid not in self.found:
+            self.found[obj.session_uid] = self.find(obj)
+        return self.found[obj.session_uid]
+
+    def find(self, obj):
         import ifcopenshell.util.element as util
 
         if obj.type != "MESH":
@@ -97,30 +107,28 @@ class Storeys:
         element = self.tool.Ifc.get_entity(obj)
         if element is None or not element.is_a("IfcElement"):
             return None
-        key = self.placed.get(element.id())
-        if only and key and key != only:
-            return None
         if any(element.is_a(c) for c in ("IfcFeatureElement", "IfcRoof", "IfcGeographicElement")):
             return None
-        predefined = util.get_predefined_type(element)
-        if (element.is_a("IfcCovering") and predefined == "CEILING") or (element.is_a("IfcSlab") and predefined == "ROOF"):
+        if element.is_a("IfcSlab") and util.get_predefined_type(element) == "ROOF":
             return None
         whole = util.get_aggregate(element)
         if whole is not None and whole.is_a("IfcRoof"):
             return None
-        if key is None:                           # a part of another piece, a window in its opening...
+        own = self.placed.get(element.id())
+        if own is None:                           # a part of another piece, a window in its opening...
             container = storey_of(element)
-            key = container.GlobalId if container is not None else None
-        if key not in self.heights or (only and key != only):
+            own = container.GlobalId if container is not None else None
+        if own not in self.heights:
             return None
-        # a piece that goes on to the storey above (chimney, riser, tall column) would cover the view
-        base = self.heights[key]
-        above = [z for z in self.heights.values() if z >= base + MIN_STOREY_HEIGHT]
-        if above and not element.is_a("IfcWall"):
-            top = max((obj.matrix_world @ Vector(corner)).z for corner in obj.bound_box)
-            if top > above[0] + (CROSSING if len(above) > 1 else CROSSING_TOP):
-                return None
-        return key
+        heights = [(obj.matrix_world @ Vector(corner)).z for corner in obj.bound_box]
+        low, high, keys = min(heights), max(heights), {own}
+        for key, z in self.heights.items():
+            # levels too close to its own (split level, slab level) are not another storey
+            if abs(z - self.heights[own]) >= MIN_STOREY_HEIGHT and high > z + CROSSING:
+                top = self.above(key)
+                if (high if top is None else min(high, top)) - max(low, z) >= CROSSING:
+                    keys.add(key)
+        return keys
 
 
 class Room:
@@ -174,6 +182,16 @@ class Room:
             hits, start = hits + 1, hit + direction * 1e-4
         return hits % 2 == 1
 
+    def slices(self, obj):
+        """Points where the edges of a piece cross five heights of the room."""
+        mesh, points = obj.data, []
+        places = [obj.matrix_world @ v.co for v in mesh.vertices]
+        levels = [self.low.z + (self.high.z - self.low.z) * k / 6 for k in range(1, 6)]
+        for edge in mesh.edges[::ceil(len(mesh.edges) / 20_000) or 1]:
+            a, b = (places[i] for i in edge.vertices)
+            points += [a + (b - a) * ((z - a.z) / (b.z - a.z)) for z in levels if (a.z > z) != (b.z > z)]
+        return points[::max(1, len(points) // 150)]
+
     def includes(self, obj, element):
         box = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
         if any(max(p[i] for p in box) < self.low[i] - ROOM_REACH or min(p[i] for p in box) > self.high[i] + ROOM_REACH for i in range(3)):
@@ -185,6 +203,10 @@ class Room:
             for point, normal in self.samples:
                 if obj.ray_cast(inverse @ (point - normal * 0.05), turn @ normal, distance=reach + 0.05)[0]:
                     return True
+        if not any(element.is_a(c) for c in STAIRS) and (max(p.z for p in box) > self.high.z + ROOM_REACH or min(p.z for p in box) < self.low.z - ROOM_REACH):
+            # what goes through the room, such as a chimney, may have all its vertices in other storeys
+            chosen = self.slices(obj)
+            return bool(chosen) and sum(self.contains(p) for p in chosen) >= 0.25 * len(chosen)
         vertices = obj.data.vertices
         chosen = [obj.matrix_world @ vertices[i].co for i in range(0, len(vertices), max(1, len(vertices) // 150))]
         # stairs and railings run on into other rooms, so a small part of them is enough
@@ -264,48 +286,113 @@ def shown_pieces(tool, space, layer):
     return [(o, e) for o, e in pieces if e is not None and e.is_a("IfcElement") and not e.is_a("IfcFeatureElement")]
 
 
+def view_name(workspace):
+    """The view that the choice of hidden pieces belongs to: the floor or one of its rooms."""
+    return workspace.get(ROOM) or "floor"
+
+
+class Content:
+    """What the current tab has to show: its room, if any, the box that cuts it, all its pieces and the visible ones."""
+
+    def __init__(self, window, storeys):
+        workspace, layer = window.workspace, window.view_layer
+        tool, key = storeys.tool, workspace[KEY]
+        self.room = self.box = None
+        self.pieces = self.targets = []           # of (object, IFC element)
+        if workspace.get(ROOM):
+            entity = find_room(tool, workspace[ROOM])
+            obj = tool.Ifc.get_object(entity) if entity else None
+            try:
+                if obj is None or obj.type != "MESH" or not obj.data.polygons:
+                    raise ValueError("room without a shape")
+                self.room = Room(obj)
+            except ValueError:
+                forget_room(workspace)
+                return
+        choice = visibility.Choice(workspace, view_name(workspace))
+        isometric = self.room is not None and CORNER in workspace
+        with bpy.context.temp_override(window=window, area=None, region=None):       # or only what the viewport already shows would count
+            pieces = [(o, tool.Ifc.get_entity(o)) for o in layer.objects if key in (storeys.of(o) or ()) and o.visible_get()]
+        if self.room:
+            pieces = [(o, e) for o, e in pieces if self.room.includes(o, e)]
+        ceilings = [(o, e) for o, e in pieces if visibility.is_ceiling(e)]
+        covers = {o for o, _ in ceilings}
+        built = [(o, e) for o, e in pieces if o not in covers]
+        if not built:
+            return
+        left_out = set()
+        if isometric:
+            if workspace[CORNER] < 0:             # not chosen yet
+                workspace[CORNER] = cutaway.best_corner(self.room, built)
+            self.box = cutaway.Box(self.room, workspace[CORNER])
+            self.box.fit(self.room, built)
+            left_out = {o for o, e in built if cutaway.hides(self.room, o, e, self.box.viewer)}
+            # a whole ceiling would cover the room, but the coves along the far walls are part of the drawing
+            coves = [(o, e) for o, e in ceilings if cutaway.is_cove(self.room, o)]
+            front, places = cutaway.coves_in_front(self.room, coves, self.box)
+            left_out.update(front, covers - {o for o, _ in coves})
+            left_out.update(o for o, e in built if e.is_a("IfcLightFixture") and cutaway.within(o, places))
+        else:
+            if not choice.ceilings:
+                left_out = covers
+            level = storeys.heights[key]
+            lowest = not any(z <= level - MIN_STOREY_HEIGHT for z in storeys.heights.values())
+            self.box = cutaway.Level(built, None if lowest else level - BELOW, storeys.above(key))
+        self.pieces = pieces
+        self.targets = [(o, e) for o, e in pieces if o not in left_out and not choice.hides(e)]
+        counts = {}
+        for o, e in pieces:
+            if o not in left_out or o in covers and not isometric:
+                kind = visibility.kind_of(e)
+                counts[kind] = counts.get(kind, 0) + 1
+        present[workspace.session_uid] = counts
+
+
+def cut_view(window, area, storeys, content):
+    """Cut the viewport by the box and fill the cuts. A floor that nothing goes through is left as it is."""
+    workspace, space = window.workspace, area.spaces.active
+    if content.box is None or isinstance(content.box, cutaway.Level) and not content.box.cuts():
+        cutaway.cuts.pop(workspace.session_uid, None)
+        space.region_3d.use_clip_planes = False
+        return
+    cutaway.clip(area, content.box)
+    cut = cutaway.cuts[workspace.session_uid] = cutaway.Cut(content.box)
+    cut.update(shown_pieces(storeys.tool, space, window.view_layer))
+
+
 def build_view(window, storeys):
     """Isolate the room or the storey of the window's current tab. Returns False when there is nothing to show."""
-    workspace, tool = window.workspace, storeys.tool
+    workspace = window.workspace
     key, area = workspace.get(KEY), view_area([window.screen])
     if area is None or key is None:
         return False
     space = area.spaces.active
     region = next(r for r in area.regions if r.type == "WINDOW")
     layer = window.view_layer
-    if bpy.context.mode == "OBJECT":
-        cutaway.close(workspace, space)
-    room = None
-    if workspace.get(ROOM):
-        entity = find_room(tool, workspace[ROOM])
-        obj = tool.Ifc.get_object(entity) if entity else None
-        if obj is None or obj.type != "MESH" or not obj.data.polygons:
-            forget_room(workspace)
-            return False
-        try:
-            room = Room(obj)
-        except ValueError:
-            forget_room(workspace)
-            return False
-    box = None
     selected, active = [o for o in layer.objects if o.select_get()], layer.objects.active
     with bpy.context.temp_override(window=window, area=area, region=region, space_data=space):
         if bpy.context.mode != "OBJECT":
             return False
+        cutaway.close(workspace, space)
         if space.region_quadviews:
             bpy.ops.screen.region_quadview()
         if space.local_view:
             bpy.ops.view3d.localview(frame_selected=False)
-        targets = [o for o in layer.objects if o.visible_get() and (key == WHOLE or storeys.of(o, only=key) == key)]
-        if room:
-            targets = [o for o in targets if room.includes(o, tool.Ifc.get_entity(o))]
-        if room and targets and CORNER in workspace:
-            pieces = [(o, tool.Ifc.get_entity(o)) for o in targets]
-            if workspace[CORNER] < 0:             # not chosen yet
-                workspace[CORNER] = cutaway.best_corner(room, pieces)
-            box = cutaway.Box(room, workspace[CORNER])
-            box.fit(room, pieces)
-            targets = [o for o, e in pieces if not cutaway.hides(room, o, e, box.viewer)]
+        content = None
+        if key == WHOLE:
+            targets = [o for o in layer.objects if o.visible_get()]
+        else:
+            content = Content(window, storeys) if key in storeys.heights else None
+            if content is None or not content.pieces:
+                return False
+            if not content.targets:               # the user hid everything: start over instead of an empty view
+                choice = visibility.Choice(workspace, view_name(workspace))
+                choice.pieces, choice.kinds = set(), set()
+                choice.save()
+                content = Content(window, storeys)
+            targets = [o for o, _ in content.targets]
+        room = content.room if content else None
+        isometric = room is not None and CORNER in workspace
         for o in selected:
             o.select_set(False)
         for o in targets:
@@ -314,21 +401,15 @@ def build_view(window, storeys):
             space.region_3d.view_perspective = "PERSP"
             angles = (62, 0, -28) if key == WHOLE else (32, 0, 0) if room else (38, 0, 0)
             space.region_3d.view_rotation = Euler([radians(a) for a in angles]).to_quaternion()
-            if box:
-                space.region_3d.view_perspective, space.region_3d.view_rotation = "ORTHO", box.rotation
-            if targets:
-                if key != WHOLE:
-                    bpy.ops.view3d.localview(frame_selected=False)
-                if box:
-                    frame(area, region, box.corners())
+            if targets and key == WHOLE:
+                bpy.ops.view3d.view_selected(use_all_regions=False)
+            elif targets:
+                bpy.ops.view3d.localview(frame_selected=False)
+                if isometric:
+                    space.region_3d.view_perspective, space.region_3d.view_rotation = "ORTHO", content.box.rotation
                     cutaway.drawing_look(workspace, space)
-                    cutaway.clip(area, box)
-                    cut = cutaway.cuts[workspace.session_uid] = cutaway.Cut(box)
-                    cut.update(shown_pieces(tool, space, layer))
-                elif room:
-                    frame(area, region, room.points)
-                else:
-                    bpy.ops.view3d.view_selected(use_all_regions=False)
+                frame(area, region, content.box.corners() if isometric else room.points if room else content.box.shown())
+                cut_view(window, area, storeys, content)
         except RuntimeError as error:             # e.g. too many local views open
             print("ArqBoom Floor Viewer:", error)
             return False
@@ -339,6 +420,28 @@ def build_view(window, storeys):
                 o.select_set(True)
             layer.objects.active = active
     return bool(targets)
+
+
+def refresh_view(window, storeys):
+    """Bring the pieces of the current tab up to date with the user's choice, without moving the point of view."""
+    workspace, area = window.workspace, view_area([window.screen])
+    if area is None or not area.spaces.active.local_view:
+        return build_view(window, storeys)
+    space, layer = area.spaces.active, window.view_layer
+    region = next(r for r in area.regions if r.type == "WINDOW")
+    content = Content(window, storeys)
+    if not content.pieces:
+        return build_view(window, storeys)
+    targets = {o for o, _ in content.targets}
+    with bpy.context.temp_override(window=window, area=area, region=region, space_data=space):
+        for o in layer.objects:
+            if o.local_view_get(space) != (o in targets):
+                o.local_view_set(space, o in targets)
+                if o not in targets and o.select_get():        # nothing out of sight stays selected
+                    o.select_set(False)
+        cut_view(window, area, storeys, content)
+    area.tag_redraw()
+    return True
 
 
 def join_viewports(window):
@@ -610,6 +713,146 @@ class ARQBOOM_OT_update_floor_view(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ViewOperator:
+    """Commands that change what the current floor or room view shows."""
+
+    @classmethod
+    def poll(cls, context):
+        key = context.workspace.get(KEY)
+        return context.mode == "OBJECT" and not busy() and key is not None and key != WHOLE and bonsai_tool() is not None
+
+    def choice(self, context):
+        return visibility.Choice(context.workspace, view_name(context.workspace))
+
+    def apply(self, context, choice):
+        choice.save()
+        refresh_view(context.window, Storeys(bonsai_tool()))
+        return {"FINISHED"}
+
+
+class ARQBOOM_OT_hide_selected(ViewOperator, bpy.types.Operator):
+    bl_idname = "arqboom.hide_selected"
+    bl_label = "Hide Selected Pieces"
+    bl_description = "Hide the selected pieces in this view only. The project does not change"
+
+    kind: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        return iface_("Hide every piece of the category of the selected ones, in this view only" if properties.kind else cls.bl_description)
+
+    @classmethod
+    def poll(cls, context):
+        return ViewOperator.poll(context) and bool(context.selected_objects)
+
+    def execute(self, context):
+        tool, choice = bonsai_tool(), self.choice(context)
+        elements = [e for e in map(tool.Ifc.get_entity, context.selected_objects) if e is not None and e.is_a("IfcElement")]
+        if not elements:
+            self.report({"WARNING"}, rpt_("Select a piece of the project first"))
+            return {"CANCELLED"}
+        if self.kind:
+            kinds = {visibility.kind_of(e) for e in elements}
+            if visibility.CEILINGS in kinds:
+                choice.ceilings = False
+            choice.kinds |= kinds - ({visibility.CEILINGS} if CORNER not in context.workspace else set())
+        else:
+            choice.pieces |= {e.GlobalId for e in elements}
+        return self.apply(context, choice)
+
+
+class ARQBOOM_OT_toggle_kind(ViewOperator, bpy.types.Operator):
+    bl_idname = "arqboom.toggle_kind"
+    bl_label = "Show or Hide Category"
+    bl_description = "Show or hide this category in this view only. The project does not change"
+
+    kind: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        choice = self.choice(context)
+        if self.kind == visibility.CEILINGS and CORNER not in context.workspace:
+            choice.ceilings = not choice.ceilings
+            choice.kinds.discard(self.kind)
+        else:
+            choice.kinds ^= {self.kind}
+        return self.apply(context, choice)
+
+
+class ARQBOOM_OT_show_hidden(ViewOperator, bpy.types.Operator):
+    bl_idname = "arqboom.show_hidden"
+    bl_label = "Show Everything Again"
+    bl_description = "Show again everything that was hidden in this view"
+
+    piece: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        return iface_("Show this piece again" if properties.piece else cls.bl_description)
+
+    def execute(self, context):
+        choice = self.choice(context)
+        if self.piece:
+            choice.pieces.discard(self.piece)
+        else:
+            choice.pieces, choice.kinds = set(), set()
+        return self.apply(context, choice)
+
+
+class ARQBOOM_PT_visibility(bpy.types.Panel):
+    bl_idname = "ARQBOOM_PT_visibility"
+    bl_label = "Visibility in this View"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "HEADER"
+    bl_ui_units_x = 13
+
+    def draw(self, context):
+        layout, tool, workspace = self.layout, bonsai_tool(), context.workspace
+        layout.label(text="Visibility in this View")
+        if tool is None or not workspace.get(KEY) or workspace[KEY] == WHOLE:
+            layout.label(text="Open the tab of a floor first", icon="INFO")
+            return
+        choice, counts = visibility.Choice(workspace, view_name(workspace)), present.get(workspace.session_uid, {})
+        column = layout.column(align=True)
+        for kind, name, _ in visibility.KINDS:
+            if kind in counts or kind in choice.kinds:
+                shown = choice.ceilings if kind == visibility.CEILINGS and CORNER not in workspace else kind not in choice.kinds
+                text = f"{iface_(name)} ({counts.get(kind, 0)})"
+                icon = "CHECKBOX_HLT" if shown else "CHECKBOX_DEHLT"
+                row = column.row()
+                row.alignment = "LEFT"
+                row.operator("arqboom.toggle_kind", text=text, icon=icon, emboss=False, translate=False).kind = kind
+        layout.separator()
+        layout.operator("arqboom.hide_selected", icon="HIDE_ON")
+        if choice.pieces:
+            layout.label(text="Hidden pieces, click to show again:")
+            column = layout.column(align=True)
+            for guid in sorted(choice.pieces)[:MAX_HIDDEN_LISTED]:
+                element = find_piece(tool, guid)
+                if element is not None:
+                    name = (element.Name or element.is_a())[:60]
+                    row = column.row()
+                    row.alignment = "LEFT"
+                    row.operator("arqboom.show_hidden", text=name, icon="HIDE_OFF", emboss=False, translate=False).piece = guid
+            if len(choice.pieces) > MAX_HIDDEN_LISTED:
+                column.label(text="...", translate=False)
+        if choice.pieces or choice.kinds:
+            layout.operator("arqboom.show_hidden", icon="LOOP_BACK")
+
+
+def find_piece(tool, guid):
+    try:
+        return tool.Ifc.get().by_guid(guid)
+    except RuntimeError:                          # deleted, or from another project
+        return None
+
+
+def draw_context_menu(self, context):
+    if ViewOperator.poll(context) and context.selected_objects:
+        self.layout.separator()
+        self.layout.operator("arqboom.hide_selected", text="Hide in this View: Selected Pieces", icon="HIDE_ON")
+        self.layout.operator("arqboom.hide_selected", text="Hide in this View: Whole Category", icon="HIDE_ON").kind = True
+
+
 class ARQBOOM_MT_floors(bpy.types.Menu):
     bl_idname = "ARQBOOM_MT_floors"
     bl_label = "Floors"
@@ -674,6 +917,8 @@ class ARQBOOM_MT_rooms(bpy.types.Menu):
 def draw_menu(self, context):
     self.layout.menu("ARQBOOM_MT_floors")
     self.layout.menu("ARQBOOM_MT_rooms")
+    if context.workspace.get(KEY) and context.workspace[KEY] != WHOLE:
+        self.layout.popover("ARQBOOM_PT_visibility", text="Visibility", icon="HIDE_OFF")
     if context.workspace.get(ROOM):
         self.layout.operator("arqboom.show_floor", icon="LOOP_BACK")
         isometric = CORNER in context.workspace
@@ -719,10 +964,10 @@ def add_new_objects():
                 area, view_key = view_area([window.screen]), window.workspace[KEY]
                 if area is None or not area.spaces.active.local_view:
                     continue
-                for o, key in waiting:
+                for o, keys_shown in waiting:
                     if view_key in pending[o.session_uid] and o.name in window.view_layer.objects:
-                        if key is not None:       # leave alone what has no storey, such as a ceiling being drawn
-                            o.local_view_set(area.spaces.active, key == view_key)
+                        if keys_shown is not None:              # leave alone what has no storey
+                            o.local_view_set(area.spaces.active, view_key in keys_shown)
                         pending[o.session_uid].discard(view_key)
         if not busy():
             refresh_cuts()
@@ -755,6 +1000,40 @@ PT_BR = {
     ("Operator", "Isometric"): "Isométrica",
     ("*", "Isometric View"): "Vista isométrica",
     ("Operator", "Turn"): "Girar",
+    ("*", "Visibility"): "Visibilidade",
+    ("*", "Visibility in this View"): "Visibilidade nesta vista",
+    ("*", "Open the tab of a floor first"): "Abra antes a aba de um andar",
+    ("Operator", "Hide Selected Pieces"): "Ocultar as peças selecionadas",
+    ("*", "Hide the selected pieces in this view only. The project does not change"):
+        "Oculta as peças selecionadas só nesta vista. O projeto não muda",
+    ("*", "Hide every piece of the category of the selected ones, in this view only"):
+        "Oculta todas as peças da mesma categoria das selecionadas, só nesta vista",
+    ("Operator", "Hide in this View: Selected Pieces"): "Ocultar nesta vista: peças selecionadas",
+    ("Operator", "Hide in this View: Whole Category"): "Ocultar nesta vista: a categoria inteira",
+    ("*", "Select a piece of the project first"): "Selecione antes uma peça do projeto",
+    ("Operator", "Show or Hide Category"): "Mostrar ou ocultar a categoria",
+    ("*", "Show or hide this category in this view only. The project does not change"):
+        "Mostra ou oculta esta categoria só nesta vista. O projeto não muda",
+    ("Operator", "Show Everything Again"): "Mostrar tudo de novo",
+    ("*", "Show again everything that was hidden in this view"): "Mostra de novo tudo o que foi ocultado nesta vista",
+    ("*", "Show this piece again"): "Mostra esta peça de novo",
+    ("*", "Hidden pieces, click to show again:"): "Peças ocultas, clique para mostrar de novo:",
+    ("*", "Walls"): "Paredes",
+    ("*", "Doors"): "Portas",
+    ("*", "Windows"): "Janelas",
+    ("*", "Slabs"): "Lajes",
+    ("*", "Ceilings and coves"): "Forros e sancas",
+    ("*", "Finishes"): "Revestimentos",
+    ("*", "Columns and beams"): "Pilares e vigas",
+    ("*", "Stairs and railings"): "Escadas e guarda-corpos",
+    ("*", "Furniture"): "Mobiliário",
+    ("*", "Plumbing fixtures"): "Louças, metais e reservatórios",
+    ("*", "Pipes"): "Tubulações",
+    ("*", "Ducts and chimneys"): "Dutos e chaminés",
+    ("*", "Lighting"): "Iluminação",
+    ("*", "Electrical"): "Elétrica",
+    ("*", "Appliances"): "Equipamentos",
+    ("*", "Other pieces"): "Outras peças",
     ("*", "Turn on or off the isometric view of this room, without the ceiling and the two walls in front"):
         "Liga ou desliga a vista isométrica deste ambiente, sem o forro e sem as duas paredes da frente",
     ("*", "Isometric view of this room, without the ceiling and the two walls in front"):
@@ -785,6 +1064,10 @@ CLASSES = (
     ARQBOOM_OT_show_floor,
     ARQBOOM_OT_isometric,
     ARQBOOM_MT_floors,
+    ARQBOOM_OT_hide_selected,
+    ARQBOOM_OT_toggle_kind,
+    ARQBOOM_OT_show_hidden,
+    ARQBOOM_PT_visibility,
     ARQBOOM_MT_isometric,
     ARQBOOM_MT_rooms,
 )
@@ -799,6 +1082,7 @@ def register():
         bpy.utils.register_class(c)
     bpy.app.translations.register(__name__, {"pt_BR": PT_BR})
     bpy.types.VIEW3D_MT_editor_menus.append(draw_menu)
+    bpy.types.VIEW3D_MT_object_context_menu.append(draw_context_menu)
     draw_handler = bpy.types.SpaceView3D.draw_handler_add(cutaway.draw_cuts, (), "WINDOW", "POST_VIEW")
     bpy.app.timers.register(add_new_objects, first_interval=2, persistent=True)
 
@@ -817,6 +1101,8 @@ def unregister():
     if bpy.app.timers.is_registered(add_new_objects):
         bpy.app.timers.unregister(add_new_objects)
     bpy.types.VIEW3D_MT_editor_menus.remove(draw_menu)
+    bpy.types.VIEW3D_MT_object_context_menu.remove(draw_context_menu)
+    present.clear()
     bpy.app.translations.unregister(__name__)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ArqBoom
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Isometric cutaway of a room: the two walls nearest to the viewer and the ceiling are cut off by a box.
+"""Cuts of the views by a box: the isometric cutaway of a room, without the two walls nearest to the viewer and the
+ceiling, and the views of a floor, where what goes on to other storeys is cut at the height of the floor.
 
 The cut is Blender's own viewport clipping, so the pieces shown are the real ones and nothing is added to the scene.
 Clipped pieces look hollow; the filled cuts are calculated here and only painted on the screen.
@@ -18,6 +19,7 @@ WALL_REACH = 0.6                  # m from the face of the room to the far side 
 FRONT_INSET = 0.005               # m the front cuts go into the room, to leave no trace of the walls
 TOP_INSET = 0.01                  # m the top cut goes below the ceiling, so that it cuts the walls
 FLOOR = 0.15                      # m shown below the room when it has no slab
+COVE_WIDTH = 0.8                  # m; a wider piece of ceiling would cover the room
 MAX_TRIANGLES = 300_000           # a piece heavier than this is cut without being filled
 SOLID = ("IfcWall", "IfcSlab", "IfcColumn", "IfcBeam", "IfcFooting")
 OPAQUE = ("IfcWall", "IfcWindow", "IfcDoor", "IfcCurtainWall", "IfcPlate", "IfcMember", "IfcColumn", "IfcCovering")
@@ -78,6 +80,60 @@ class Box:
     def corners(self):
         x, y, z = self.axes
         return [x * a + y * b + z * c for a in (self.low[0], self.high[0]) for b in (self.low[1], self.high[1]) for c in (self.low[2], self.high[2])]
+
+
+class Level:
+    """The box of a floor: as wide as its pieces, cut only above and below, where they run on into other storeys."""
+
+    def __init__(self, pieces, bottom, top):
+        corners = [obj.matrix_world @ Vector(corner) for obj, _ in pieces for corner in obj.bound_box]
+        corners = [p for p in corners if all(isfinite(c) for c in p)] or [Vector()]
+        self.axes = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
+        self.extent = [min(p[i] for p in corners) for i in range(3)], [max(p[i] for p in corners) for i in range(3)]
+        self.low, self.high = [c - 1 for c in self.extent[0]], [c + 1 for c in self.extent[1]]
+        if bottom is not None:
+            self.low[2] = max(bottom, self.low[2])
+        if top is not None:
+            self.high[2] = min(top, self.high[2])
+
+    planes, corners = Box.planes, Box.corners
+
+    def cuts(self):
+        return self.extent[1][2] > self.high[2] + 0.001 or self.extent[0][2] < self.low[2] - 0.001
+
+    def shown(self):
+        """Corners of what is left in view."""
+        (x0, y0, z0), (x1, y1, z1) = self.extent
+        return [Vector((x, y, z)) for x in (x0, x1) for y in (y0, y1) for z in (max(z0, self.low[2]), min(z1, self.high[2]))]
+
+
+def is_cove(room, obj):
+    """Whether a piece of ceiling is a strip along the walls, which can stay in the cutaway without covering the room."""
+    size = [max(p[i] for p in obj.bound_box) - min(p[i] for p in obj.bound_box) for i in range(3)]
+    scale = obj.matrix_world.to_scale()
+    return min(size[0] * scale.x, size[1] * scale.y) <= COVE_WIDTH
+
+
+def coves_in_front(room, pieces, box):
+    """Coves on the walls that were cut off, and the lights inside them."""
+    middle = [(low + high) / 2 for low, high in zip(box.low, box.high)]
+    hidden, places = [], []
+    for obj, _ in pieces:
+        corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+        front = False
+        for i in (0, 1):                          # a cove may run on into the next room: only the stretch in this one counts
+            low = max(box.low[i], min(p.dot(box.axes[i]) for p in corners))
+            high = min(box.high[i], max(p.dot(box.axes[i]) for p in corners))
+            front |= ((low + high) / 2 - middle[i]) * box.signs[i] > (box.high[i] - box.low[i]) / 4
+        if front:
+            hidden.append(obj)
+            places.append(([min(p[i] for p in corners) - 0.1 for i in range(3)], [max(p[i] for p in corners) + 0.1 for i in range(3)]))
+    return hidden, places
+
+
+def within(obj, places):
+    corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+    return any(all(low[i] <= p[i] <= high[i] for p in corners for i in range(3)) for low, high in places)
 
 
 def hides(room, obj, element, viewer):

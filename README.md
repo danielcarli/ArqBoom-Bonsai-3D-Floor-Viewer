@@ -22,7 +22,7 @@ You need Blender 5.1 or later, with Bonsai installed.
 https://raw.githubusercontent.com/danielcarli/ArqBoom-Extensions/main/index.json
 ```
 
-**From a file:** download [`arqboom_floor_viewer-1.2.0.zip`](dist/arqboom_floor_viewer-1.2.0.zip) (**Download raw file**), do not unzip it, and drag it into the Blender window. Uninstall this copy before you switch to the address above, because two copies of an add-on clash.
+**From a file:** download [`arqboom_floor_viewer-1.3.0.zip`](dist/arqboom_floor_viewer-1.3.0.zip) (**Download raw file**), do not unzip it, and drag it into the Blender window. Uninstall this copy before you switch to the address above, because two copies of an add-on clash.
 
 ## Use
 
@@ -44,6 +44,19 @@ In **Rooms > Isometric View**, click the room. It shows as an isometric cutaway,
 - **Isometric** turns the cut of the open room on and off.
 - The cut is only visual: the pieces stay whole and editable. After you move a wall, use **Floors > Update This View** so the cut follows it.
 
+### Show and hide
+
+A floor shows everything that passes through it, such as a chimney that starts on the storey below, cut at the level of the storey above. To take something out of the way, use **Visibility**, in the same header:
+
+![The Visibility panel](docs/visibility.png)
+
+- Click a category (walls, furniture, pipes and ducts...) to hide it, and click again to show it.
+- To hide only some pieces, select them and click **Hide Selected Pieces**, or right-click them in the viewport.
+- **Ceilings and coves** start hidden in the floor view. Turn them on in the same list.
+- **Show Everything Again** brings back what you hid.
+
+Each floor and each room keeps its own choice. Hiding is only visual: it changes nothing in the IFC file, and the choice is lost with the tabs when you open the project again.
+
 A new piece joins the tab of its storey by itself. If something looks out of place, use **Floors > Update This View**.
 
 The tabs are not saved in the IFC file. When you open the project again, create the views again.
@@ -56,11 +69,11 @@ The menus are in English or Portuguese, following the language of Blender.
 - Class ceilings as `IfcCovering` of type `CEILING`, and roofs as `IfcRoof` or `IfcSlab` of type `ROOF`. A ceiling modelled as an ordinary slab stays visible and blocks the view.
 - Each room needs an `IfcSpace` with a volume, inside its storey. Without that, the **Rooms** menu is empty and says so.
 - In the normal view, the walls and floor of a room show whole, even where they run on into the next room.
-- Elements that rise into the storey above, such as chimneys and risers, only show in the whole project tab. Walls always show.
 
 ## Limits
 
-- The isometric view shows what is modelled: tile joints only show if they are part of the piece. Coves classed as `CEILING` disappear with the ceiling.
+- The isometric view shows what is modelled: tile joints only show if they are part of the piece. Of the ceiling, only the coves along the two far walls show.
+- The cuts show in the **Solid** and **Wireframe** displays of Blender, not in the rendered ones.
 - Blender allows 16 isolated views at a time. In a taller building the upper storeys get no tab, and the add-on says so.
 - Tested on Blender 5.3.1 with Bonsai 0.9.0 on Linux, with IFC4 and IFC2X3 files.
 
@@ -80,7 +93,7 @@ With Bonsai and the add-on installed:
 
 ```sh
 blender -b --command extension build --source-dir arqboom_floor_viewer --output-dir dist
-python3 tests/run_tests.py --blender blender --zip dist/arqboom_floor_viewer-1.2.0.zip
+python3 tests/run_tests.py --blender blender --zip dist/arqboom_floor_viewer-1.3.0.zip
 ```
 
 ## Licence

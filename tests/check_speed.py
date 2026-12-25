@@ -76,9 +76,17 @@ def script():
             worst = max(worst, longest)
         check(worst, 2 if isometric else 1, f"slowest of {len(rooms)} rooms to " + ("show as an isometric cutaway" if isometric else "isolate"))
     check(timed(addon.add_new_objects, times=5), 0.02, "check made every second, with an isometric view open")
-    # a new piece in the project
-    window.workspace = next(w for w in tabs if w[KEY] != "WHOLE")
+    # the floor with the most pieces
+    window.workspace = max((w for w in tabs if w[KEY] != "WHOLE"), key=lambda w: sum(addon.present.get(w.session_uid, {}).values()))
     yield 1
+    if window.workspace.get(addon.ROOM):
+        with bpy.context.temp_override(window=window):
+            bpy.ops.arqboom.show_floor()
+        yield 1
+    check(timed(addon.add_new_objects, times=5), 0.02, "check made every second, with a floor open")
+    with bpy.context.temp_override(window=window, area=addon.view_area([window.screen])):
+        check(timed(lambda: bpy.ops.arqboom.toggle_kind(kind="furniture"), times=2), 1, "hiding or showing a category")
+    # a new piece in the project
     obj = bpy.data.objects.new("new", bpy.data.meshes.new("new"))
     bpy.context.scene.collection.objects.link(obj)
     check(timed(addon.add_new_objects), 0.1, "taking in a new piece")
